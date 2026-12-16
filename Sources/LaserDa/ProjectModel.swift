@@ -6,17 +6,17 @@ import UniformTypeIdentifiers
 /// Dự án đang mở: các lớp, vị trí trên bàn, preset vật liệu.
 @MainActor
 final class ProjectModel: ObservableObject {
-    @Published var layers: [LaserLayer] = []
-    @Published var docWidth: Double = 0
-    @Published var docHeight: Double = 0
+    @Published var layers: [LaserLayer] = [] { didSet { noteChange() } }
+    @Published var docWidth: Double = 0 { didSet { noteChange() } }
+    @Published var docHeight: Double = 0 { didSet { noteChange() } }
     /// Lề từ gốc X0 Y0 tới góc dưới-trái thiết kế (mm). Mặc định 0 = thiết kế bắt đầu đúng tại gốc; nhớ giữa các lần mở app.
     @Published var offsetX: Double = UserDefaults.standard.object(forKey: "offsetX") as? Double ?? 0 {
-        didSet { UserDefaults.standard.set(offsetX, forKey: "offsetX") }
+        didSet { UserDefaults.standard.set(offsetX, forKey: "offsetX"); noteChange() }
     }
     @Published var offsetY: Double = UserDefaults.standard.object(forKey: "offsetY") as? Double ?? 0 {
-        didSet { UserDefaults.standard.set(offsetY, forKey: "offsetY") }
+        didSet { UserDefaults.standard.set(offsetY, forKey: "offsetY"); noteChange() }
     }
-    @Published var fileName = "Chưa mở file"
+    @Published var fileName = "Chưa mở file" { didSet { noteChange() } }
     @Published var notice: String?
     @Published var presets: [MaterialPreset] = []
     @Published var selectedPresetID: UUID?
@@ -30,7 +30,157 @@ final class ProjectModel: ObservableObject {
 
     let bedW = 410.0, bedH = 400.0      // vùng làm việc Sculpfun S10
 
-    init() { loadPresets() }
+    init() {
+        loadPresets()
+        committed = snapshot()
+    }
+
+    // MARK: Hoàn tác / Làm lại
+
+    /// Trạng thái có thể hoàn tác: các lớp, file đang mở, lề.
+    struct Snapshot {
+        var layers: [LaserLayer]
+        var docWidth, docHeight: Double
+        var fileName: String
+        var offsetX, offsetY: Double
+    }
+
+    @Published private(set) var canUndo = false
+    @Published private(set) var canRedo = false
+    private var undoStack: [Snapshot] = []
+    private var redoStack: [Snapshot] = []
+    private var committed: Snapshot?          // trạng thái đã ghi gần nhất
+    private var hasPending = false            // có thay đổi chưa ghi vào lịch sử
+    private var restoring = false
+    private var pendingWork: DispatchWorkItem?
+    private let historyLimit = 50
+
+    private func snapshot() -> Snapshot {
+        Snapshot(layers: layers, docWidth: docWidth, docHeight: docHeight,
+                 fileName: fileName, offsetX: offsetX, offsetY: offsetY)
+    }
+
+    /// So sánh nhanh hai trạng thái (bỏ qua nét/ảnh – chúng không đổi khi sửa thông số).
+    private func same(_ a: Snapshot, _ b: Snapshot) -> Bool {
+        guard a.docWidth == b.docWidth, a.docHeight == b.docHeight, a.fileName == b.fileName,
+              a.offsetX == b.offsetX, a.offsetY == b.offsetY, a.layers.count == b.layers.count else { return false }
+        return zip(a.layers, b.layers).allSatisfy { x, y in
+            x.id == y.id && x.name == y.name && x.enabled == y.enabled && x.power == y.power && x.speed == y.speed &&
+            x.passes == y.passes && x.dpi == y.dpi && x.dither == y.dither && x.order == y.order && x.airAssist == y.airAssist
+        }
+    }
+
+    /// Gom các thay đổi liên tiếp (kéo thanh trượt, gõ chữ…) thành một bước hoàn tác.
+    private func noteChange() {
+        guard !restoring, let base = committed else { return }
+        hasPending = !same(snapshot(), base)
+        updateHistoryFlags()
+        pendingWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in Task { @MainActor in self?.commitPending() } }
+        pendingWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: w)
+    }
+
+    private func commitPending() {
+        pendingWork?.cancel(); pendingWork = nil
+        guard hasPending, let base = committed else { return }
+        hasPending = false
+        guard !same(snapshot(), base) else { updateHistoryFlags(); return }
+        undoStack.append(base)
+        if undoStack.count > historyLimit { undoStack.removeFirst(undoStack.count - historyLimit) }
+        redoStack.removeAll()
+        committed = snapshot()
+        updateHistoryFlags()
+    }
+
+    private func restore(_ s: Snapshot) {
+        restoring = true
+        layers = s.layers; docWidth = s.docWidth; docHeight = s.docHeight
+        fileName = s.fileName; offsetX = s.offsetX; offsetY = s.offsetY
+        restoring = false
+        committed = s
+    }
+
+    private func updateHistoryFlags() {
+        let u = hasPending || !undoStack.isEmpty, r = !redoStack.isEmpty
+        if canUndo != u { canUndo = u }
+        if canRedo != r { canRedo = r }
+    }
+
+    func undo() {
+        commitPending()
+        guard let s = undoStack.popLast() else { return }
+        redoStack.append(snapshot())
+        restore(s)
+        updateHistoryFlags()
+    }
+
+    func redo() {
+        commitPending()
+        guard let s = redoStack.popLast() else { return }
+        undoStack.append(snapshot())
+        restore(s)
+        updateHistoryFlags()
+    }
+
+    // MARK: Sửa lớp
+
+    private func sortedIndices() -> [Int] { layers.indices.sorted { layers[$0].order < layers[$1].order } }
+
+    func duplicateLayer(_ id: UUID) {
+        guard let i = layers.firstIndex(where: { $0.id == id }) else { return }
+        var c = layers[i]
+        c.id = UUID(); c.name += " (bản sao)"
+        var all = layers
+        all.insert(c, at: i + 1)
+        // đặt bản sao ngay sau lớp gốc trong thứ tự chạy
+        let order = all.indices.sorted { all[$0].order < all[$1].order || (all[$0].order == all[$1].order && $0 < $1) }
+        for (n, k) in order.enumerated() { all[k].order = n * 5 }
+        layers = all
+    }
+
+    func deleteLayer(_ id: UUID) {
+        layers.removeAll { $0.id == id }
+    }
+
+    /// Đổi thứ tự chạy: -1 = lên trên (chạy sớm hơn), +1 = xuống dưới.
+    func moveLayer(_ id: UUID, by delta: Int) {
+        var all = layers
+        let order = sortedIndices()
+        guard let pos = order.firstIndex(where: { all[$0].id == id }) else { return }
+        let target = pos + delta
+        guard order.indices.contains(target) else { return }
+        for (n, k) in order.enumerated() { all[k].order = n * 5 }
+        let a = order[pos], b = order[target]
+        (all[a].order, all[b].order) = (all[b].order, all[a].order)
+        layers = all
+    }
+
+    func canMoveLayer(_ id: UUID, by delta: Int) -> Bool {
+        let order = sortedIndices()
+        guard let pos = order.firstIndex(where: { layers[$0].id == id }) else { return false }
+        return order.indices.contains(pos + delta)
+    }
+
+    /// Đưa công suất / tốc độ / số lần của lớp về mặc định theo màu (hoặc theo preset đang chọn với ảnh).
+    func resetLayer(_ id: UUID) {
+        guard let i = layers.firstIndex(where: { $0.id == id }) else { return }
+        var L = layers[i]
+        if L.kind == .image {
+            let p = currentPreset
+            L.power = p?.imagePower ?? 30; L.speed = p?.imageSpeed ?? 3500; L.dpi = p?.imageDPI ?? 254
+            L.passes = 1; L.dither = .jarvis
+        } else {
+            let d = LaserLayer.defaults(for: L.color)
+            L.power = d.power; L.speed = d.speed; L.passes = d.passes
+        }
+        layers[i] = L
+    }
+
+    /// Xoá hết các lớp (đóng file). Có thể hoàn tác.
+    func clearAll() {
+        layers = []; docWidth = 0; docHeight = 0; fileName = "Chưa mở file"
+    }
 
     var builder: GCodeBuilder {
         var b = GCodeBuilder(docHeight: docHeight, offsetX: offsetX, offsetY: offsetY)

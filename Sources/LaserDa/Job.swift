@@ -9,7 +9,7 @@ enum DitherMode: String, Codable, CaseIterable, Identifiable {
 
 /// Một lớp gia công: nhóm nét cùng màu, hoặc một ảnh khắc.
 struct LaserLayer: Identifiable {
-    let id = UUID()
+    var id = UUID()
     var name: String
     var color: String
     var kind: LayerKind

@@ -513,13 +513,27 @@ struct LayersPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Lớp gia công").font(.headline).padding(10)
-            Text("Chạy theo thứ tự từ trên xuống. Lớp đỏ (cắt) nên để cuối.")
+            HStack(spacing: 6) {
+                Text("Lớp gia công").font(.headline)
+                Spacer()
+                Button { project.undo() } label: { Image(systemName: "arrow.uturn.backward") }
+                    .help("Hoàn tác (⌘Z)").disabled(!project.canUndo)
+                Button { project.redo() } label: { Image(systemName: "arrow.uturn.forward") }
+                    .help("Làm lại (⇧⌘Z)").disabled(!project.canRedo)
+                Button { project.clearAll() } label: { Image(systemName: "xmark.bin") }
+                    .help("Đóng file / xoá hết các lớp (có thể hoàn tác)")
+                    .disabled(project.layers.isEmpty)
+            }
+            .padding(10)
+            Text("Chạy theo thứ tự từ trên xuống. Lớp đỏ (cắt) nên để cuối. Nút ⋯ hoặc chuột phải vào lớp để nhân đôi, xoá, đổi thứ tự.")
                 .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 10)
             List {
                 ForEach(sortedIDs, id: \.self) { id in
-                    if let i = project.layers.firstIndex(where: { $0.id == id }) {
-                        LayerRow(layer: $project.layers[i])
+                    if let L = project.layers.first(where: { $0.id == id }) {
+                        // binding theo id (không theo chỉ số) để xoá / đổi thứ tự lớp không bị lỗi
+                        LayerRow(layer: Binding(
+                            get: { project.layers.first { $0.id == id } ?? L },
+                            set: { nv in if let i = project.layers.firstIndex(where: { $0.id == id }) { project.layers[i] = nv } }))
                     }
                 }
             }
@@ -543,6 +557,9 @@ struct LayerRow: View {
                 TextField("Tên", text: $layer.name).textFieldStyle(.plain).font(.body.bold())
                 Spacer()
                 Text(layer.kind.rawValue).font(.caption).foregroundStyle(.secondary)
+                Menu { editMenu } label: { Image(systemName: "ellipsis.circle") }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .help("Sửa lớp")
             }
             HStack {
                 Text("Công suất").frame(width: 70, alignment: .leading)
@@ -574,6 +591,20 @@ struct LayerRow: View {
         }
         .padding(.vertical, 4)
         .opacity(layer.enabled ? 1 : 0.55)
+        .contextMenu { editMenu }
+    }
+
+    @ViewBuilder private var editMenu: some View {
+        let id = layer.id
+        Button { project.moveLayer(id, by: -1) } label: { Label("Lên trên (chạy sớm hơn)", systemImage: "arrow.up") }
+            .disabled(!project.canMoveLayer(id, by: -1))
+        Button { project.moveLayer(id, by: 1) } label: { Label("Xuống dưới (chạy muộn hơn)", systemImage: "arrow.down") }
+            .disabled(!project.canMoveLayer(id, by: 1))
+        Divider()
+        Button { project.duplicateLayer(id) } label: { Label("Nhân đôi lớp", systemImage: "plus.square.on.square") }
+        Button { project.resetLayer(id) } label: { Label("Khôi phục thông số mặc định", systemImage: "arrow.counterclockwise") }
+        Divider()
+        Button(role: .destructive) { project.deleteLayer(id) } label: { Label("Xoá lớp", systemImage: "trash") }
     }
 }
 

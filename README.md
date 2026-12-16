@@ -39,6 +39,7 @@ Lần đầu mở nếu macOS chặn: **chuột phải vào app → Open → Ope
    | Đỏ `#FF0000` | Cắt (chạy cuối, hình trong trước – viền ngoài sau) | 95 %, 900 mm/phút |
    | Xanh lá `#00E000` | Căn chỉnh | **tắt** |
 
+   - **Sửa:** ↶ Hoàn tác (⌘Z) / ↷ Làm lại (⇧⌘Z) và 🗑 Đóng file ở đầu cột *Lớp gia công*. Nút ⋯ hoặc chuột phải vào lớp: lên/xuống, nhân đôi, khôi phục thông số mặc định, xoá lớp. Mọi thay đổi lớp, lề, mở file đều hoàn tác được (tối đa 50 bước).
 2. Chọn **preset vật liệu** → **Áp dụng** (hoặc chỉnh tay từng lớp: công suất, tốc độ, số lần, thứ tự).
 3. Di chuyển đầu laser tới góc dưới-trái tấm da → **Đặt gốc tại đầu laser**.
    Ô *Lề từ gốc tới thiết kế* = khoảng cách từ gốc tới góc dưới-trái thiết kế (mặc định 0 / 0 mm). Mục *Đặt gốc X0 Y0* hướng dẫn từng bước; phím ← ↑ → ↓ di chuyển đầu laser, giữ Shift = 0.1 mm.
