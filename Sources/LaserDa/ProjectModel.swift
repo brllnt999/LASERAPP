@@ -261,6 +261,11 @@ final class ProjectModel: ObservableObject {
                 let k = p.imagePower / max(1, layers[i].grayCurve.max() ?? layers[i].power)
                 layers[i].grayCurve = layers[i].grayCurve.map { min(100, ($0 * k).rounded()) }
                 layers[i].power = p.imagePower; layers[i].speed = p.imageSpeed; layers[i].dpi = p.imageDPI
+                if let c = p.imageGrayCurve, c.count == 5 { layers[i].grayCurve = c }
+                if let d = p.imageDither, let m = DitherMode(rawValue: d) { layers[i].dither = m }
+                if let v = p.imageBrightness { layers[i].brightness = v }
+                if let v = p.imageContrast { layers[i].contrast = v }
+                if let v = p.imageGamma { layers[i].gamma = v }
             case (.line, "#FF0000"), (.line, "#E00000"):
                 layers[i].power = p.cutPower; layers[i].speed = p.cutSpeed; layers[i].passes = p.cutPasses
             case (.line, "#0000FF"), (.line, "#0050FF"):
@@ -280,15 +285,32 @@ final class ProjectModel: ObservableObject {
         let cut = find(["#FF0000", "#E00000"]), score = find(["#0000FF", "#0050FF"]), line = find(["#000000", "#333333"])
         let img = layers.first { $0.kind == .image }
         let base = currentPreset ?? MaterialPreset.builtIn[0]
-        let p = MaterialPreset(name: name,
+        var p = MaterialPreset(name: name,
                                cutPower: cut?.power ?? base.cutPower, cutSpeed: cut?.speed ?? base.cutSpeed,
                                cutPasses: cut?.passes ?? base.cutPasses,
                                scorePower: score?.power ?? base.scorePower, scoreSpeed: score?.speed ?? base.scoreSpeed,
                                linePower: line?.power ?? base.linePower, lineSpeed: line?.speed ?? base.lineSpeed,
                                imagePower: img?.power ?? base.imagePower, imageSpeed: img?.speed ?? base.imageSpeed,
                                imageDPI: img?.dpi ?? base.imageDPI)
+        if let img { Self.copyImageSettings(from: img, to: &p) }
         presets.append(p); selectedPresetID = p.id
         savePresets()
+    }
+
+    /// Chép thông số khắc ảnh của lớp (công suất, tốc độ, dpi, dither, chỉnh ảnh, bảng thang xám) vào preset.
+    static func copyImageSettings(from L: LaserLayer, to p: inout MaterialPreset) {
+        p.imagePower = L.power; p.imageSpeed = L.speed; p.imageDPI = L.dpi
+        p.imageDither = L.dither.rawValue
+        p.imageBrightness = L.brightness; p.imageContrast = L.contrast; p.imageGamma = L.gamma
+        p.imageGrayCurve = L.grayCurve
+    }
+
+    /// Lưu thông số khắc ảnh của lớp vào preset đang chọn.
+    func saveImageSettingsToCurrentPreset(from L: LaserLayer) {
+        guard let i = presets.firstIndex(where: { $0.id == selectedPresetID }) else { return }
+        Self.copyImageSettings(from: L, to: &presets[i])
+        savePresets()
+        notice = "Đã lưu thông số khắc ảnh vào preset \"\(presets[i].name)\"."
     }
 
     func deletePreset(_ id: UUID) {

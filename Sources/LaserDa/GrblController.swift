@@ -47,6 +47,13 @@ final class GrblController: ObservableObject {
         jog(dx: dx * s, dy: dy * s, feed: s < 1 ? 600 : jogFeed)
     }
 
+    /// Job chạy dở đã lưu trên đĩa (hiện thanh "Chạy tiếp"). nil = không có.
+    @Published var resumeInfo: ResumeInfo? = JobRecovery.loadInfo()
+    private var recovery: ResumeInfo?            // tiến trình job đang chạy
+    private var recoveryBase = 0                 // dòng của job gốc ứng với dòng đầu phần chạy tiếp
+    private var recoveryPre = 0                  // số dòng mở đầu thêm vào khi chạy tiếp
+    private var recoveryTick = 0
+
     private let port = SerialPort()
     /// Gửi G-code liên tục trên hàng đợi riêng (xem LineStreamer).
     private let streamer: LineStreamer
@@ -138,6 +145,7 @@ final class GrblController: ObservableObject {
     }
 
     private func didClose() {
+        jobInterrupted("Mất kết nối")
         statusTimer?.invalidate(); statusTimer = nil
         state = .disconnected
         jobRunning = false; jobPaused = false
@@ -155,7 +163,61 @@ final class GrblController: ObservableObject {
             let p = streamer.progress()
             let v = Double(p.acked) / Double(max(1, p.total))
             if abs(v - progress) > 0.001 { progress = v }
+            recoveryTick += 1
+            if recoveryTick % 4 == 0 { recordProgress() }       // lưu tiến trình mỗi giây
         }
+    }
+
+    /// Ghi tiến trình hiện tại ra đĩa.
+    private func recordProgress(reason: String? = nil) {
+        guard var r = recovery else { return }
+        let p = streamer.progress()
+        r.done = min(r.total, recoveryBase + max(0, p.acked - recoveryPre))
+        r.updated = Date()
+        if let reason { r.stopReason = reason }
+        recovery = r
+        JobRecovery.save(r)
+    }
+
+    /// Job dừng giữa chừng (dừng tay, lỗi, mất kết nối…): giữ tiến trình để chạy tiếp được.
+    private func jobInterrupted(_ reason: String) {
+        guard jobRunning, recovery != nil else { return }
+        recordProgress(reason: reason)
+        resumeInfo = recovery
+        recovery = nil
+        if let r = resumeInfo {
+            append(String(format: "» Đã lưu tiến trình: %.0f %% (dòng %d/%d) – có thể chạy tiếp", r.percent, r.done, r.total))
+        }
+    }
+
+    /// Bỏ job dở đã lưu.
+    func discardSavedJob() {
+        JobRecovery.clear()
+        resumeInfo = nil
+    }
+
+    /// Chạy tiếp job đã lưu từ dòng `start` của job gốc.
+    /// `restoreOrigin`: đặt lại gốc làm việc như lúc chạy job cũ (cần thiết khi máy đã tắt/bật lại –
+    /// với điều kiện lúc bật máy đầu laser ở đúng chỗ như lần trước, vì S10 không có công tắc hành trình).
+    func continueSavedJob(from start: Int, restoreOrigin: Bool) {
+        guard canJog, let info = resumeInfo, let original = JobRecovery.loadLines(), !original.isEmpty else {
+            lastError = "Không đọc được job đã lưu"; return
+        }
+        if pointerOn { send("M5 S0"); pointerWasTurnedOff() }
+        if restoreOrigin {
+            // WPos mới = MPos − gốc cũ  →  G92 đặt vị trí hiện tại thành giá trị đó
+            let mx = posX + wcoX, my = posY + wcoY
+            send(String(format: "G92 X%.3f Y%.3f", mx - info.wcoX, my - info.wcoY))
+        }
+        let s = min(max(0, start), original.count - 1)
+        let (lines, pre) = JobRecovery.resumeLines(original, from: s)
+        var r = info
+        r.stopReason = nil; r.updated = Date(); r.done = s
+        recovery = r; recoveryBase = s; recoveryPre = pre
+        JobRecovery.save(r)
+        resumeInfo = nil
+        append(String(format: "» Chạy tiếp job \"%@\" từ dòng %d/%d (%.0f %%)", info.fileName, s, info.total, Double(s) / Double(max(1, info.total)) * 100))
+        run(lines)
     }
 
     private func endJobActivity() {
@@ -165,6 +227,7 @@ final class GrblController: ObservableObject {
     /// GRBL đã nhận hết các dòng của job (máy có thể còn chạy nốt vài đoạn trong bộ đệm).
     private func jobFinished() {
         guard jobRunning else { return }
+        JobRecovery.clear(); recovery = nil; resumeInfo = nil
         jobRunning = false; jobPaused = false; progress = 1
         endJobActivity()
         append("✓ Hoàn tất job")
@@ -277,11 +340,22 @@ final class GrblController: ObservableObject {
 
     // MARK: Job
 
-    func startJob(_ gcode: [String]) {
+    func startJob(_ gcode: [String], name: String = "job") {
         guard isConnected, !jobRunning else { return }
         if pointerOn { send("M5 S0"); pointerWasTurnedOff() }
         let lines = gcode.map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty && !$0.hasPrefix(";") }
+        // lưu G-code + tiến trình ra đĩa để chạy tiếp được nếu bị dừng bất ngờ
+        let info = ResumeInfo(fileName: name, started: Date(), updated: Date(), total: lines.count, done: 0,
+                              wcoX: wcoX, wcoY: wcoY, stopReason: nil)
+        JobRecovery.begin(lines: lines, info: info)
+        recovery = info; recoveryBase = 0; recoveryPre = 0
+        resumeInfo = nil
+        run(lines)
+    }
+
+    private func run(_ lines: [String]) {
+        recoveryTick = 0
         jobTotal = lines.count
         progress = 0
         jobRunning = true
@@ -310,6 +384,7 @@ final class GrblController: ObservableObject {
     /// Vì vậy khi đang chạy: hãm (!) trước – ở chế độ laser M4 công suất về 0 khi dừng – rồi reset khi đã đứng yên.
     func stopJob(immediate: Bool = false) {
         guard isConnected else { return }
+        jobInterrupted("Bấm DỪNG")
         streamer.clearQueued()
         if pointerOn && !(state == .run || state == .hold || state == .jog) {
             port.writeLine("M5 S0")                 // laser nhẹ đang bật lúc đứng yên → tắt ngay
@@ -346,6 +421,7 @@ final class GrblController: ObservableObject {
             append("⚠︎ \(line) – bấm Mở khoá ($X)")
             state = .alarm
             pointerWasTurnedOff()
+            jobInterrupted("Máy báo lỗi: \(line)")
             streamer.clearQueued()
             if jobRunning { append("■ Job dừng do máy báo lỗi") }
             jobRunning = false; jobPaused = false
@@ -356,6 +432,7 @@ final class GrblController: ObservableObject {
             append("» \(line)")
             // máy tự khởi động lại giữa job (mất nguồn, nhiễu…): KHÔNG gửi tiếp phần còn lại
             if jobRunning {
+                jobInterrupted("Máy tự khởi động lại")
                 streamer.clearQueued()
                 jobRunning = false; jobPaused = false
                 endJobActivity()

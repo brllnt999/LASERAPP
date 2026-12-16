@@ -10,12 +10,17 @@ struct ContentView: View {
     @LState private var exportDoc: GCodeFile? = nil
     @LState private var confirmStart = false
     @LState private var keyMonitor: KeyJogMonitor? = nil
+    @LState private var showResume = false
 
     var body: some View {
         HSplitView {
             MachinePanel()
                 .frame(minWidth: 270, idealWidth: 290, maxWidth: 330)
             VStack(spacing: 0) {
+                if let r = grbl.resumeInfo, !grbl.jobRunning {
+                    resumeBanner(r)
+                    Divider()
+                }
                 toolbar
                 Divider()
                 BedPreview()
@@ -37,15 +42,16 @@ struct ContentView: View {
                                                                  set: { if !$0 { project.pendingStrip = nil } })) {
             Button("Huỷ", role: .cancel) { project.pendingStrip = nil }
             Button("Chạy") {
-                if let g = project.pendingStrip { grbl.startJob(g) }
+                if let g = project.pendingStrip { grbl.startJob(g, name: "Dải thử thang xám") }
                 project.pendingStrip = nil
             }
         } message: {
             Text("Dải 10 ô 8 × 8 mm (98 × 8 mm) từ nhạt tới đen, đặt tại gốc + lề, dùng thông số của lớp ảnh.\nĐeo kính bảo hộ, lấy nét trước. So từng ô với tông trong ảnh rồi chỉnh bảng 5 mức.")
         }
+        .sheet(isPresented: $showResume) { ResumeSheet() }
         .alert("Bắt đầu chạy laser?", isPresented: $confirmStart) {
             Button("Huỷ", role: .cancel) { }
-            Button("Bắt đầu") { grbl.startJob(project.gcode()) }
+            Button("Bắt đầu") { grbl.startJob(project.gcode(), name: project.fileName) }
         } message: {
             Text("Đã đeo kính bảo hộ, bật hút khói, lấy nét và chạy Khung (Frame) chưa?\nKhông rời máy khi đang chạy.")
         }
@@ -59,49 +65,79 @@ struct ContentView: View {
         }
     }
 
+    private func resumeBanner(_ r: ResumeInfo) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "clock.arrow.circlepath").foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Job chạy dở: \(r.fileName) – \(Int(r.percent)) %").font(.callout.bold()).lineLimit(1)
+                Text("\(r.stopReason ?? "Bị dừng bất ngờ") · \(r.updated.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .layoutPriority(-1)
+            Spacer(minLength: 0)
+            Button("Chạy tiếp…") { showResume = true }
+                .buttonStyle(.borderedProminent).fixedSize()
+            Button("Bỏ") { grbl.discardSavedJob() }.fixedSize()
+                .help("Xoá tiến trình đã lưu")
+        }
+        .padding(.horizontal, 8).padding(.vertical, 6)
+        .background(Color.orange.opacity(0.12))
+    }
+
     private var toolbar: some View {
         HStack(spacing: 10) {
-            Button { importing = true } label: { Label("Mở SVG / ảnh", systemImage: "folder") }
-            Text(project.fileName).foregroundStyle(.secondary).lineLimit(1)
-            Spacer()
+            Button { importing = true } label: { Image(systemName: "folder") }
+                .help("Mở SVG / ảnh").fixedSize()
+            // tên file co lại trước tiên để các nút không bị cắt chữ
+            Text(project.fileName).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                .layoutPriority(-1)
+            Spacer(minLength: 0)
             if let b = project.builder.bounds(project.layers) {
-                Text(String(format: "%.0f × %.0f mm", b.width, b.height)).monospacedDigit()
+                Text(String(format: "%.0f×%.0f mm", b.width, b.height)).monospacedDigit().fixedSize()
                 if !project.fitsBed(wcoX: grbl.wcoX, wcoY: grbl.wcoY) {
-                    Label("Ra ngoài bàn 410×400", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        .help("Thiết kế ra ngoài bàn 410×400 mm")
                 }
             }
             if project.fireRisk {
-                Label("Tốc độ cắt < 200 mm/phút – dễ cháy", systemImage: "flame.fill").foregroundStyle(.red)
+                Image(systemName: "flame.fill").foregroundStyle(.red)
+                    .help("Tốc độ cắt < 200 mm/phút ở công suất cao – dễ cháy")
             }
-            Text(String(format: "≈ %.0f phút", project.builder.estimateMinutes(project.layers)))
-                .foregroundStyle(.secondary).monospacedDigit()
+            Text(grbl.jobRunning ? String(format: "%.0f %%", grbl.progress * 100)
+                                 : String(format: "≈ %.0f phút", project.builder.estimateMinutes(project.layers)))
+                .foregroundStyle(.secondary).monospacedDigit().fixedSize()
             Divider().frame(height: 20)
             Button {
                 if let b = project.builder.bounds(project.layers) {
                     grbl.frame(minX: b.minX, minY: b.minY, maxX: b.maxX, maxY: b.maxY, powerPercent: 1)
                 }
             } label: { Label("Khung", systemImage: "viewfinder") }
+                .fixedSize()
                 .disabled(!grbl.isConnected || grbl.jobRunning || project.layers.isEmpty)
             if grbl.jobRunning {
                 if grbl.jobPaused {
                     Button { grbl.resumeJob() } label: { Label("Tiếp tục", systemImage: "play.fill") }
+                        .buttonStyle(.borderedProminent).tint(.green).fixedSize()
+                        .help("Tiếp tục chạy (phím Space)")
                 } else {
                     Button { grbl.pauseJob() } label: { Label("Tạm dừng", systemImage: "pause.fill") }
+                        .buttonStyle(.borderedProminent).tint(.orange).fixedSize()
+                        .help("Tạm dừng: máy hãm êm, laser tắt, giữ nguyên vị trí (phím Space)")
                 }
             } else {
                 Button { confirmStart = true } label: { Label("Bắt đầu", systemImage: "play.fill") }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.borderedProminent).fixedSize()
                     .disabled(!grbl.isConnected || project.layers.isEmpty || !project.fitsBed(wcoX: grbl.wcoX, wcoY: grbl.wcoY))
             }
             Button(role: .destructive) { grbl.stopJob() } label: { Label("DỪNG", systemImage: "stop.fill") }
-                .tint(.red).buttonStyle(.borderedProminent)
+                .tint(.red).buttonStyle(.borderedProminent).fixedSize()
                 .keyboardShortcut(.escape, modifiers: [])
                 .disabled(!grbl.isConnected)
             Button {
                 exportDoc = GCodeFile(text: project.gcode().joined(separator: "\n"))
                 exporting = true
             } label: { Image(systemName: "square.and.arrow.up") }
-                .help("Xuất file G-code")
+                .help("Xuất file G-code").fixedSize()
                 .disabled(project.layers.isEmpty)
         }
         .padding(8)
@@ -118,6 +154,14 @@ final class KeyJogMonitor {
     init(grbl: GrblController) {
         token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak grbl] e in
             guard let grbl else { return e }
+            // phím Space: tạm dừng / tiếp tục job
+            if e.keyCode == 49 && grbl.jobRunning {
+                if e.window?.firstResponder is NSTextView { return e }
+                if e.window?.attachedSheet != nil || e.window?.isSheet == true { return e }
+                if e.isARepeat { return nil }
+                grbl.jobPaused ? grbl.resumeJob() : grbl.pauseJob()
+                return nil
+            }
             // phím L: bật/tắt laser nhẹ (quan sát)
             if e.keyCode == 37 {
                 if e.window?.firstResponder is NSTextView { return e }
@@ -584,7 +628,6 @@ struct LayerRow: View {
 
     private var gray: Bool { layer.kind == .image && layer.dither == .grayscale }
     @LState private var showPreview = false
-    @LState private var previewImage: CGImage? = nil
     @LState private var showAdjust = false
     @LState private var showScan = false
 
@@ -702,24 +745,11 @@ struct LayerRow: View {
                     }
                 }
                 .font(.caption)
-                Button { previewImage = GCodeBuilder.processedPreview(layer); showPreview = true } label: {
-                    Label("Xem ảnh sẽ khắc", systemImage: "eye")
+                Button { showPreview = true } label: {
+                    Label("Xem & chỉnh ảnh sẽ khắc", systemImage: "eye")
                 }
                 .controlSize(.small)
-                .popover(isPresented: $showPreview) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if let img = previewImage {
-                            Image(decorative: img, scale: 1).resizable().interpolation(.none)
-                                .aspectRatio(contentMode: .fit).frame(maxWidth: 520, maxHeight: 520)
-                                .background(Color.white)
-                            Text(gray ? "Đậm nhạt = công suất thấp/cao (chưa tính bảng 5 mức)." : "Mỗi điểm đen = một chấm đốt.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        } else {
-                            Text("Không tạo được ảnh xem trước.")
-                        }
-                    }
-                    .padding(10)
-                }
+                .popover(isPresented: $showPreview) { ImagePreviewPanel(layer: $layer) }
                 Text(gray
                      ? "Thang xám: chạy dải thử, xem ô nào khớp tông Nhạt/Giữa/Đậm của ảnh rồi nhập công suất ô đó. Da: thử 127–170 dpi, 5–35 %."
                      : "Dither: mọi chấm cùng công suất, đậm nhạt nhờ chấm dày/thưa. Da: thử 127–170 dpi, 25–35 %. Công suất cao làm chấm loang thành mảng đều màu.")
@@ -764,6 +794,165 @@ struct NumberField: View {
             .multilineTextAlignment(.trailing)
             .monospacedDigit()
             .frame(width: width)
+    }
+}
+
+/// Chọn dòng chạy tiếp cho job dở.
+struct ResumeSheet: View {
+    @EnvironmentObject var grbl: GrblController
+    @Environment(\.dismiss) private var dismiss
+    @LState private var start: Double = 0
+    @LState private var lines: [String] = []
+    @LState private var restoreOrigin = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Chạy tiếp job dở").font(.title3.bold())
+            if let r = grbl.resumeInfo {
+                Text(String(format: "%@ · máy đã nhận %d/%d dòng (%.0f %%)", r.fileName, r.done, r.total, r.percent))
+                    .font(.callout)
+                HStack {
+                    Text("Chạy tiếp từ dòng")
+                    NumberField(value: $start, range: 0...Double(max(0, lines.count - 1)), step: 1, width: 70)
+                    Text(String(format: "/ %d (%.1f %%)", lines.count, start / Double(max(1, lines.count)) * 100))
+                        .foregroundStyle(.secondary).monospacedDigit()
+                }
+                Text("App đã lùi 30 dòng (phần có thể còn trong bộ đệm máy, chưa kịp chạy khi dừng). Đầu laser tắt chạy tới đúng điểm đó rồi đốt tiếp với công suất và tốc độ cũ. Vài đoạn ngắn có thể bị đốt lại; muốn tránh thì tăng số dòng một chút.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if lines.indices.contains(Int(start)) {
+                    Text("Dòng bắt đầu: \(lines[Int(start)])").font(.system(.caption, design: .monospaced))
+                }
+                Divider()
+                Toggle("Đặt lại gốc X0 Y0 như lúc chạy job cũ", isOn: $restoreOrigin)
+                Text(String(format: "Gốc cũ: X %.1f  Y %.1f so với chỗ đầu laser lúc bật máy. Nếu máy đã tắt/bật lại: phải bật máy khi đầu laser ở đúng chỗ như lần trước (góc trước-trái), và không xê dịch vật liệu.", r.wcoX, r.wcoY))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if !grbl.isConnected {
+                    Label("Chưa kết nối máy", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                } else if grbl.state == .alarm {
+                    Label("Máy đang báo lỗi – bấm Mở khoá ($X) trước", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                }
+            }
+            HStack {
+                Spacer()
+                Button("Huỷ") { dismiss() }
+                Button("Chạy tiếp") {
+                    grbl.continueSavedJob(from: Int(start), restoreOrigin: restoreOrigin)
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!grbl.canJog || lines.isEmpty)
+            }
+        }
+        .padding(16)
+        .frame(width: 460)
+        .onAppear {
+            lines = JobRecovery.loadLines() ?? []
+            if let r = grbl.resumeInfo { start = Double(JobRecovery.suggestedStart(lines, done: r.done)) }
+        }
+    }
+}
+
+/// Xem trước ảnh sẽ khắc và chỉnh ảnh trực tiếp (tương phản %, sáng, gamma, âm bản, dither); lưu vào preset.
+struct ImagePreviewPanel: View {
+    @Binding var layer: LaserLayer
+    @EnvironmentObject var project: ProjectModel
+    @LState private var image: CGImage? = nil
+    @LState private var showOriginal = false
+    @LState private var generation = 0
+    @LState private var busy = false
+
+    /// Đổi khi bất kỳ thông số ảnh nào đổi → tính lại ảnh xem trước.
+    private var key: String {
+        "\(layer.brightness)|\(layer.contrast)|\(layer.gamma)|\(layer.negative)|\(layer.dither.rawValue)|\(layer.dpi)|\(layer.grayCurve)"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ZStack {
+                Color.white
+                if showOriginal, let R = layer.raster {
+                    Image(decorative: R.image, scale: 1).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
+                } else if let img = image {
+                    Image(decorative: img, scale: 1).resizable().interpolation(.none).aspectRatio(contentMode: .fit)
+                }
+                if busy { ProgressView().controlSize(.small) }
+            }
+            .frame(width: 520, height: 380)
+            .border(Color.gray.opacity(0.3))
+            HStack {
+                Picker("", selection: $showOriginal) {
+                    Text("Sẽ khắc").tag(false); Text("Ảnh gốc").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 180)
+                Spacer()
+                Picker("Dither", selection: $layer.dither) {
+                    ForEach(DitherMode.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .frame(width: 250)
+            }
+            row("Tương phản", $layer.contrast, -100...100, 1, unit: "%")
+            row("Độ sáng", $layer.brightness, -100...100, 1, unit: "%")
+            row("Gamma", $layer.gamma, 0.3...3, 0.05, unit: "")
+            HStack {
+                Toggle("Âm bản", isOn: $layer.negative)
+                Spacer()
+                Button("Đặt lại chỉnh ảnh") {
+                    layer.brightness = 0; layer.contrast = 0; layer.gamma = 1; layer.negative = false
+                }
+            }
+            Text(layer.dither == .grayscale
+                 ? "Đậm nhạt trong ảnh = công suất thật theo bảng 5 mức. Tăng tương phản để tách tông rõ hơn; gamma > 1 làm tông giữa đậm hơn."
+                 : "Mỗi điểm đen = một chấm đốt cùng công suất. Tăng độ sáng nếu ảnh quá dày chấm (dễ cháy loang).")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider()
+            HStack {
+                Button {
+                    project.saveImageSettingsToCurrentPreset(from: layer)
+                } label: { Label("Lưu vào preset \"\(project.currentPreset?.name ?? "–")\"", systemImage: "square.and.arrow.down") }
+                    .disabled(project.currentPreset == nil)
+                    .help("Ghi công suất, tốc độ, dpi, dither, tương phản, sáng, gamma, bảng thang xám vào preset đang chọn")
+                Button("Lưu thành preset mới…") { saveNew() }
+            }
+        }
+        .padding(12)
+        .onAppear { recompute() }
+        .onChange(of: key) { _ in recompute() }
+    }
+
+    private func row(_ title: String, _ v: Binding<Double>, _ r: ClosedRange<Double>, _ step: Double, unit: String) -> some View {
+        HStack {
+            Text(title).frame(width: 80, alignment: .leading)
+            Slider(value: v, in: r, step: step)
+            NumberField(value: v, range: r, step: step, width: 52)
+            Text(unit).font(.caption).frame(width: 14, alignment: .leading)
+        }
+    }
+
+    /// Tính ảnh xem trước ở luồng nền; chỉ nhận kết quả của lần chỉnh mới nhất (kéo thanh trượt không bị giật).
+    private func recompute() {
+        generation += 1
+        let gen = generation
+        let L = layer
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let img = GCodeBuilder.processedPreview(L)
+            DispatchQueue.main.async {
+                guard gen == generation else { return }
+                image = img; busy = false
+            }
+        }
+    }
+
+    private func saveNew() {
+        let alert = NSAlert()
+        alert.messageText = "Tên preset vật liệu"
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+        field.stringValue = "Da – khắc ảnh"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Lưu"); alert.addButton(withTitle: "Huỷ")
+        if alert.runModal() == .alertFirstButtonReturn, !field.stringValue.isEmpty {
+            project.saveCurrentAsPreset(name: field.stringValue)
+        }
     }
 }
 
@@ -860,7 +1049,7 @@ struct TestGridSheet: View {
                     let g = project.builder.testGrid(mode: mode, powers: steps(pMin, pMax, cols),
                                                      speeds: steps(sMin, sMax, rows), cell: cell,
                                                      passes: passes, air: air)
-                    grbl.startJob(g); dismiss()
+                    grbl.startJob(g, name: "Bảng thử vật liệu"); dismiss()
                 }.buttonStyle(.borderedProminent)
             }
         }

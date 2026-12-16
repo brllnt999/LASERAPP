@@ -82,6 +82,12 @@ struct MaterialPreset: Codable, Identifiable, Hashable {
     var scorePower: Double, scoreSpeed: Double
     var linePower: Double, lineSpeed: Double
     var imagePower: Double, imageSpeed: Double, imageDPI: Double
+    // Chỉnh ảnh lưu kèm preset (nil = preset cũ chưa có → giữ nguyên chỉnh của lớp)
+    var imageDither: String? = nil
+    var imageBrightness: Double? = nil
+    var imageContrast: Double? = nil
+    var imageGamma: Double? = nil
+    var imageGrayCurve: [Double]? = nil
 
     static let builtIn: [MaterialPreset] = [
         MaterialPreset(name: "Da bò lạng 0.6–0.8 mm", cutPower: 95, cutSpeed: 900, cutPasses: 1,
@@ -358,9 +364,22 @@ struct GCodeBuilder {
     }
 
     /// Ảnh xám cho xem trước đúng như sẽ khắc (đen = đốt mạnh).
-    static func processedPreview(_ L: LaserLayer) -> CGImage? {
+    /// Thang xám: độ đậm theo công suất thật của bảng 5 mức (so với mức Đen).
+    /// Ảnh quá lớn thì giảm dpi khi xem trước cho nhanh (không ảnh hưởng lúc khắc).
+    static func processedPreview(_ L: LaserLayer, maxPixels: Double = 1_500_000) -> CGImage? {
+        var L = L
+        if let R = L.raster {
+            let px = (R.rect.width / 25.4 * L.dpi) * (R.rect.height / 25.4 * L.dpi)
+            if px > maxPixels { L.dpi *= (maxPixels / px).squareRoot() }
+        }
         guard let (w, h, lv) = dither(L) else { return nil }
-        var px = lv.map { 255 - $0 }
+        let top = max(0.1, L.grayCurve.max() ?? L.power)
+        let shade: [UInt8] = (0...255).map { v in
+            guard v > 0 else { return 255 }
+            guard L.dither == .grayscale else { return 0 }
+            return UInt8(max(0, min(255, 255 - L.grayPower(Double(v) / 255) / top * 255)))
+        }
+        var px = lv.map { shade[Int($0)] }
         return px.withUnsafeMutableBytes { buf -> CGImage? in
             guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
                                       space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)

@@ -51,6 +51,13 @@ Lần đầu mở nếu macOS chặn: **chuột phải vào app → Open → Ope
 
 Có thể **xuất G-code** (nút ⇪) để chạy bằng phần mềm khác.
 
+## 4b. Tạm dừng & chạy tiếp sau sự cố
+- **Tạm dừng / Tiếp tục**: nút cam/xanh trên thanh công cụ hoặc phím **Space**. Máy hãm êm, laser tắt, giữ nguyên vị trí.
+- **Lưu tiến trình**: lúc bắt đầu job app lưu G-code ra `~/Library/Application Support/LaserDa/resume.gcode`, rồi mỗi giây ghi tiến trình vào `resume.json`. Job xong thì tự xoá.
+- Nếu job bị dừng giữa chừng (bấm DỪNG, mất kết nối USB, máy báo lỗi, máy tự khởi động lại, app tắt đột ngột) → thanh cam **Job chạy dở** hiện lên → **Chạy tiếp…**:
+  - App lùi 30 dòng (phần có thể còn trong bộ đệm máy), đầu laser tắt chạy tới đúng điểm đó, rồi đốt tiếp với công suất / tốc độ cũ. Có thể sửa số dòng.
+  - **Đặt lại gốc X0 Y0 như lúc chạy job cũ**: nếu máy đã tắt/bật lại, phải bật máy khi đầu laser ở đúng chỗ như lần trước (góc trước-trái) và không xê dịch vật liệu.
+
 ## 5. Preset vật liệu
 - Có sẵn:
   - **Da**: 0.6–0.8 mm, 1.0–1.2 mm, 1.5–2.0 mm
@@ -72,7 +79,7 @@ Có thể **xuất G-code** (nút ⇪) để chạy bằng phần mềm khác.
 - **Chỉnh ảnh**: độ sáng, tương phản, gamma, âm bản – áp trước khi khắc.
 - **Quét**: khắc 2 chiều (nhanh) hoặc 1 chiều (nét hơn); **Bù lệch 2 chiều** (mm) khi cạnh dọc bị răng cưa/bóng mờ.
 - **Chạy đà** tự tính theo tốc độ (v²/2a + 20 %, gia tốc ước lượng 1000 mm/s²) để đốt đúng tốc độ ở mép ảnh.
-- **Xem ảnh sẽ khắc**: xem đúng các điểm sẽ đốt trước khi chạy. Dòng chú thích dưới lớp ảnh cho biết khoảng dòng (mm) theo dpi.
+- **Xem & chỉnh ảnh sẽ khắc**: xem đúng các điểm / mức công suất sẽ đốt, chỉnh **tương phản (%)**, độ sáng, gamma, âm bản, dither và thấy kết quả ngay; so với ảnh gốc. **Lưu vào preset** đang chọn hoặc **Lưu thành preset mới** (lưu cả công suất, tốc độ, dpi, dither, chỉnh ảnh, bảng thang xám). Dòng chú thích dưới lớp ảnh cho biết khoảng dòng (mm) theo dpi.
 
 ## 6. Bảng thử vật liệu
 Cột bên trái → **Tạo bảng thử công suất / tốc độ…**: chọn khắc hoặc cắt, khoảng công suất, khoảng tốc độ, số hàng/cột.
