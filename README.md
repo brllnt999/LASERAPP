@@ -1,0 +1,83 @@
+# LASERAPP — app Mac điều khiển máy laser Sculpfun S10
+
+App macOS viết bằng SwiftUI, điều khiển máy laser GRBL (Sculpfun S10) qua USB:
+kết nối, di chuyển đầu laser, đóng khung, cắt/hằn từ SVG theo màu, khắc ảnh (dither), lưu thông số vật liệu.
+
+> ⚠️ **Bản 0.1 – chưa chạy thử trên máy thật.** Lần đầu hãy chạy thử với **công suất 1–2 %** trên bìa cứng,
+> luôn đứng cạnh máy và để tay gần nút **DỪNG** (phím `Esc`).
+
+## 1. Yêu cầu
+- macOS **13 Ventura** trở lên (chạy được cả MacBook Pro 2017 và Mac mini).
+- **Command Line Tools** của Apple (không cần cài cả Xcode):
+  ```bash
+  xcode-select --install
+  ```
+
+## 2. Build app
+```bash
+cd LaserDa
+./build.sh
+open LASERAPP.app
+```
+Kéo `LASERAPP.app` vào thư mục **Applications** để dùng lâu dài.
+Lần đầu mở nếu macOS chặn: **chuột phải vào app → Open → Open**.
+
+## 3. Kết nối máy
+1. Cắm USB, bật nguồn máy S10.
+2. Chọn cổng có chữ **usbserial** hoặc **wch** → **Kết nối**.
+   Không thấy cổng: bấm ⟳; vẫn không có → cài driver CH340 rồi khởi động lại Mac.
+3. Trạng thái **Alarm** → bấm **Mở khoá ($X)**.
+
+## 4. Chạy một job
+1. **Mở SVG / ảnh** – app tự tách lớp theo màu nét:
+
+   | Màu trong file | Lớp | Mặc định |
+   |---|---|---|
+   | Ảnh nhúng / PNG | Khắc ảnh | 30 %, 3500 mm/phút, 254 dpi, Jarvis |
+   | Đen `#000000` | Khắc nét | 20 %, 2000 mm/phút |
+   | Xanh dương `#0000FF` | Hằn / đường may | 18 %, 3000 mm/phút |
+   | Đỏ `#FF0000` | Cắt (chạy cuối, hình trong trước – viền ngoài sau) | 95 %, 900 mm/phút |
+   | Xanh lá `#00E000` | Căn chỉnh | **tắt** |
+
+2. Chọn **preset vật liệu** → **Áp dụng** (hoặc chỉnh tay từng lớp: công suất, tốc độ, số lần, thứ tự).
+3. Di chuyển đầu laser tới góc dưới-trái tấm da → **Đặt gốc tại đầu laser**.
+   Ô *Lề từ gốc tới thiết kế* = khoảng cách từ gốc tới góc dưới-trái thiết kế (mặc định 0 / 0 mm). Mục *Đặt gốc X0 Y0* hướng dẫn từng bước; phím ← ↑ → ↓ di chuyển đầu laser, giữ Shift = 0.1 mm.
+   - **Bật laser nhẹ (quan sát)** – phím tắt **L**: chấm laser 0.5–3 % để thấy vị trí trên bàn, tự tắt sau 60 giây (Esc / DỪNG tắt ngay). Đeo kính bảo hộ.
+   - **Reset X0 Y0 về góc trước-trái bàn**: xoá gốc đã đặt, đưa đầu laser (tắt) về chỗ lúc bật máy.
+4. Lấy nét bằng cột lấy nét của máy.
+5. **Khung** – laser 1 % chạy viền bao để kiểm tra vị trí.
+6. **Bắt đầu** → xác nhận an toàn. Có **Tạm dừng / Tiếp tục**; **DỪNG** (hoặc `Esc`) reset GRBL và tắt laser ngay.
+
+Có thể **xuất G-code** (nút ⇪) để chạy bằng phần mềm khác.
+
+## 5. Preset vật liệu
+- Có sẵn:
+  - **Da**: 0.6–0.8 mm, 1.0–1.2 mm, 1.5–2.0 mm
+  - **Giấy**: kraft / giấy màu 0.2 mm, giấy bìa / carton 1–2 mm, bìa cứng
+  - **Gỗ**: basswood 3 mm, ván ép 3 mm, MDF 3 mm, gỗ thông / gỗ tự nhiên
+- Đây là số **khởi điểm** cho laser diode 10 W – mỗi loại vật liệu cháy khác nhau, hãy chạy **Bảng thử vật liệu** trước.
+- **Lưu thành preset…** lưu thông số các lớp đang chỉnh.
+- File lưu tại `~/Library/Application Support/LaserDa/presets.json` (giữ tên thư mục cũ LaserDa để không mất preset).
+
+## 6. Bảng thử vật liệu
+Cột bên trái → **Tạo bảng thử công suất / tốc độ…**: chọn khắc hoặc cắt, khoảng công suất, khoảng tốc độ, số hàng/cột.
+App chạy lưới ô vuông tại vị trí *Vị trí thiết kế trên bàn*. Cột trái → phải = công suất tăng; hàng dưới → trên = tốc độ tăng;
+vạch chữ L đánh dấu góc gốc. Chọn ô đẹp nhất rồi nhập vào lớp / lưu preset.
+
+**An toàn với gỗ & giấy:** app cảnh báo 🔥 khi lớp cắt chạy dưới 200 mm/phút ở công suất cao – gỗ, giấy dễ bắt lửa.
+Luôn bật khí thổi khi cắt gỗ, để sẵn bình chữa cháy và không rời máy.
+
+## 7. Giới hạn bản 0.1
+- Chữ (`<text>`) trong SVG bị bỏ qua → đổi chữ sang đường cong (Object to Path) trước.
+- Chưa có: camera, trục xoay, khắc ảnh theo mức xám (chỉ dither đen/trắng), sửa hình trong app.
+- S10 không có công tắc hành trình → không dùng lệnh Home; gốc = vị trí khi bật máy hoặc nút *Đặt gốc*.
+
+## 8. Cấu trúc mã
+| File | Nội dung |
+|---|---|
+| `SerialPort.swift` | Cổng USB serial (termios 115200) |
+| `GrblController.swift` | Giao tiếp GRBL: gửi–chờ `ok`, trạng thái `?`, jog, khung, tạm dừng `!`, tiếp `~`, dừng `Ctrl-X` |
+| `SVGParser.swift` | Đọc SVG: path/rect/circle/ellipse/line/polyline/polygon, transform, ảnh base64 |
+| `Job.swift` | Lớp, preset, sinh G-code (vector + khắc ảnh dither Floyd–Steinberg / Jarvis) |
+| `ProjectModel.swift` | Mở file, áp preset, lưu preset, xuất G-code |
+| `ContentView.swift` | Giao diện: bảng máy, xem trước bàn 410×400, danh sách lớp, console |

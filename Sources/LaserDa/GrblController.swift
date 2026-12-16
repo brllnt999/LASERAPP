@@ -1,0 +1,402 @@
+import Foundation
+import Combine
+
+/// Điều khiển máy laser GRBL (Sculpfun S10): kết nối, trạng thái, jog, chạy G-code.
+@MainActor
+final class GrblController: ObservableObject {
+    enum MachineState: String { case disconnected = "Chưa kết nối", idle = "Sẵn sàng", run = "Đang chạy",
+                                hold = "Tạm dừng", jog = "Đang di chuyển", alarm = "Báo lỗi (Alarm)",
+                                door = "Cửa", home = "Về gốc", unknown = "Đang chờ…" }
+
+    @Published var ports: [String] = SerialPort.availablePorts()
+    @Published var selectedPort: String = ""
+    @Published var state: MachineState = .disconnected
+    @Published var posX: Double = 0
+    @Published var posY: Double = 0
+    @Published var log: [String] = []
+    @Published var progress: Double = 0          // 0…1
+    @Published var jobRunning = false
+    @Published var jobPaused = false
+    @Published var lastError: String?
+    /// Độ lệch gốc làm việc so với toạ độ máy (WCO = MPos − WPos), để vẽ đúng chỗ trên bàn.
+    @Published var wcoX: Double = 0
+    @Published var wcoY: Double = 0
+    /// Trạng thái khí thổi theo báo cáo của GRBL (trường A: F = M8, M = M7). nil = chưa biết.
+    @Published var airFlood: Bool? = nil
+    @Published var airMist: Bool? = nil
+    @Published var airError: String?
+    /// Bước di chuyển đầu laser (mm) – dùng chung cho nút mũi tên và phím mũi tên.
+    @Published var jogStep: Double = 10
+    var jogFeed: Double = 3000
+    /// Laser nhẹ để quan sát vị trí (chấm sáng), tính theo %.
+    @Published var pointerOn = false
+    @Published var pointerPower: Double = 1
+    private var pointerTimer: Timer?
+    /// Tự tắt laser nhẹ sau chừng này giây, phòng quên.
+    let pointerAutoOff: TimeInterval = 60
+
+    /// Đã đặt gốc riêng (X0 Y0 khác chỗ lúc bật máy) hay chưa.
+    var originIsSet: Bool { abs(wcoX) > 0.05 || abs(wcoY) > 0.05 }
+    /// Có thể di chuyển tay lúc này không.
+    var canJog: Bool { isConnected && !jobRunning && (state == .idle || state == .jog) }
+
+    /// Di chuyển một bước theo hướng (dx, dy ∈ -1/0/1). `fine` = bước 0.1 mm (giữ Shift).
+    func jogStepDir(_ dx: Double, _ dy: Double, fine: Bool = false) {
+        guard canJog else { return }
+        let s = fine ? 0.1 : jogStep
+        jog(dx: dx * s, dy: dy * s, feed: s < 1 ? 600 : jogFeed)
+    }
+
+    private let port = SerialPort()
+    private var lastSentLine = ""
+    private var resetAfterHold = false           // DỪNG: chờ máy hãm hẳn rồi mới reset để không mất vị trí
+    private var g54Checked = false
+    private var statusTimer: Timer?
+    private var queue: [String] = []             // G-code chờ gửi
+    private var jobTotal = 0
+    private var waitingOk = false
+    private var pendingCommands: [String] = []   // lệnh lẻ (jog, frame…) khi không chạy job
+    private var wco: [Double] = [0, 0, 0]
+
+    init() {
+        port.onLine = { [weak self] line in
+            Task { @MainActor in self?.handle(line) }
+        }
+        port.onClose = { [weak self] in
+            Task { @MainActor in self?.didClose() }
+        }
+        if let first = ports.first { selectedPort = first }
+    }
+
+    var isConnected: Bool { port.isOpen }
+
+    // MARK: Kết nối
+
+    func refreshPorts() {
+        ports = SerialPort.availablePorts()
+        if !ports.contains(selectedPort) { selectedPort = ports.first ?? "" }
+    }
+
+    func connect() {
+        guard !selectedPort.isEmpty else { lastError = "Chưa chọn cổng USB"; return }
+        do {
+            try port.open(path: selectedPort)
+            state = .unknown
+            append("» Đã mở \(selectedPort)")
+            waitingOk = false
+            // đánh thức GRBL
+            port.write(Data([0x0D, 0x0A, 0x0D, 0x0A]))
+            statusTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+                Task { @MainActor in self?.port.write(Data("?".utf8)) }
+            }
+            // nếu bo không tự khởi động lại khi mở cổng (không có dòng "Grbl …") thì vẫn kiểm tra gốc G54
+            g54Checked = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                Task { @MainActor in self?.checkStoredOrigin() }
+            }
+        } catch {
+            lastError = error.localizedDescription
+            append("✕ \(error.localizedDescription)")
+        }
+    }
+
+    func disconnect() {
+        stopJob(immediate: true)
+        port.close()
+    }
+
+    /// S10 không có công tắc hành trình: toạ độ máy = 0 tại chỗ đầu laser lúc bật nguồn.
+    /// Gốc G54 lại được GRBL lưu vĩnh viễn trong EEPROM, nên sau khi tắt/bật máy gốc cũ bị cộng dồn
+    /// lên vị trí mới → X0 Y0 lệch khỏi chỗ đã đặt. Khi kết nối: nếu G54 ≠ 0 thì đưa về 0.
+    private func checkStoredOrigin() {
+        guard isConnected, !g54Checked else { return }
+        g54Checked = true
+        send("$#")
+    }
+
+    private func didClose() {
+        statusTimer?.invalidate(); statusTimer = nil
+        state = .disconnected
+        jobRunning = false; jobPaused = false
+        queue.removeAll(); pendingCommands.removeAll(); waitingOk = false
+        pointerWasTurnedOff()
+        append("» Đã ngắt kết nối")
+    }
+
+    // MARK: Lệnh
+
+    /// Gửi một lệnh lẻ (chờ "ok" trước khi gửi lệnh kế).
+    func send(_ cmd: String) {
+        guard isConnected else { return }
+        pendingCommands.append(cmd)
+        pump()
+    }
+
+    func unlock() { send("$X") }
+
+    func jog(dx: Double, dy: Double, feed: Double = 3000) {
+        send(String(format: "$J=G91 G21 X%.3f Y%.3f F%.0f", dx, dy, feed))
+    }
+
+    func cancelJog() { port.write(Data([0x85])) }
+
+    /// Đặt gốc toạ độ làm việc (X0 Y0) tại vị trí đầu laser hiện tại.
+    /// Dùng G92 (không ghi EEPROM, mất khi tắt nguồn) thay cho G10 L20 (lưu vĩnh viễn → lệch sau khi bật lại máy).
+    func setOriginHere() { send("G92 X0 Y0") }
+
+    /// Xoá gốc tạm: X0 Y0 trở về chỗ đầu laser lúc bật nguồn.
+    func clearOrigin() { send("G92.1") }
+
+    /// Bật/tắt khí thổi. Khi đang chạy job dùng lệnh tức thời của GRBL (0xA0 = M8, 0xA1 = M7) để không chen vào luồng G-code.
+    func setAir(_ on: Bool, command: String) {
+        guard isConnected else { return }
+        airError = nil
+        if jobRunning {
+            let mist = command == "M7"
+            let current = (mist ? airMist : airFlood) ?? !on
+            if current != on { port.write(Data([mist ? 0xA1 : 0xA0])) }
+            append("» Khí thổi \(on ? "BẬT" : "TẮT") (lệnh tức thời)")
+        } else {
+            send(on ? command : "M9")
+        }
+    }
+
+    func goToOrigin() { send("G90 G0 X0 Y0") }
+
+    /// Bật/tắt laser nhẹ đứng yên để thấy chấm sáng trên bàn.
+    /// Chế độ laser của GRBL chỉ bắn khi có lệnh G1 → gửi "G1 F1000" rồi M3 (công suất cố định).
+    func setPointer(_ on: Bool) {
+        pointerTimer?.invalidate(); pointerTimer = nil
+        guard isConnected else { pointerOn = false; return }
+        if on {
+            guard !jobRunning else { return }
+            let s = Int(max(0.1, min(5, pointerPower)) * 10)
+            send("G1 F1000")
+            send("M3 S\(s)")
+            pointerOn = true
+            append(String(format: "» Laser nhẹ BẬT (%g %%) – tự tắt sau %.0f s", pointerPower, pointerAutoOff))
+            pointerTimer = Timer.scheduledTimer(withTimeInterval: pointerAutoOff, repeats: false) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.pointerOn else { return }
+                    self.append("» Laser nhẹ tự tắt")
+                    self.setPointer(false)
+                }
+            }
+        } else {
+            send("M5 S0")
+            if pointerOn { append("» Laser nhẹ TẮT") }
+            pointerOn = false
+        }
+    }
+
+    /// Đánh dấu laser nhẹ đã tắt (do reset, job, ngắt kết nối…) mà không gửi lệnh.
+    private func pointerWasTurnedOff() {
+        pointerTimer?.invalidate(); pointerTimer = nil
+        if pointerOn { pointerOn = false }
+    }
+
+    /// Reset X0 Y0 về góc trước-trái bàn cắt (= toạ độ máy 0,0, chỗ đầu laser lúc bật máy):
+    /// tắt laser, xoá gốc tạm G92, rồi chạy nhanh về toạ độ máy 0,0.
+    func resetToBedCorner() {
+        pointerWasTurnedOff()
+        ["M5 S0", "G92.1", "G90 G53 G0 X0 Y0"].forEach(send)
+        append("» Reset X0 Y0 về góc trước-trái bàn cắt")
+    }
+
+    /// Chạy viền khung bao quanh thiết kế với công suất rất thấp.
+    func frame(minX: Double, minY: Double, maxX: Double, maxY: Double, powerPercent: Double, feed: Double = 3000) {
+        let s = Int(max(0, min(100, powerPercent)) * 10)
+        let lines = [
+            "G21 G90",
+            String(format: "G0 X%.3f Y%.3f", minX, minY),
+            "M4 S\(s)",
+            String(format: "G1 X%.3f Y%.3f F%.0f", maxX, minY, feed),
+            String(format: "G1 X%.3f Y%.3f", maxX, maxY),
+            String(format: "G1 X%.3f Y%.3f", minX, maxY),
+            String(format: "G1 X%.3f Y%.3f", minX, minY),
+            "M5 S0"
+        ]
+        lines.forEach(send)
+    }
+
+    // MARK: Job
+
+    func startJob(_ gcode: [String]) {
+        guard isConnected, !jobRunning else { return }
+        if pointerOn { send("M5 S0"); pointerWasTurnedOff() }
+        queue = gcode.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty && !$0.hasPrefix(";") }
+        jobTotal = queue.count
+        progress = 0
+        jobRunning = true
+        jobPaused = false
+        append("» Bắt đầu job: \(jobTotal) dòng")
+        pump()
+    }
+
+    func pauseJob() {
+        guard jobRunning else { return }
+        port.write(Data("!".utf8)); jobPaused = true
+    }
+
+    func resumeJob() {
+        guard jobRunning else { return }
+        port.write(Data("~".utf8)); jobPaused = false
+    }
+
+    /// Dừng khẩn: xoá hàng đợi, tắt laser.
+    /// Reset (Ctrl-X) khi trục đang chạy làm GRBL mất vị trí (ALARM:3) → gốc lệch cho các job sau.
+    /// Vì vậy khi đang chạy: hãm (!) trước – ở chế độ laser M4 công suất về 0 khi dừng – rồi reset khi đã đứng yên.
+    func stopJob(immediate: Bool = false) {
+        guard isConnected else { return }
+        queue.removeAll(); pendingCommands.removeAll()
+        if pointerOn && !(state == .run || state == .hold || state == .jog) {
+            port.writeLine("M5 S0")                 // laser nhẹ đang bật lúc đứng yên → tắt ngay
+        }
+        pointerWasTurnedOff()
+        let moving = state == .run || state == .hold
+        if state == .jog && !immediate {
+            port.write(Data([0x85]))                 // huỷ jog: dừng êm, không mất vị trí
+        } else if moving && !immediate {
+            port.write(Data("!".utf8))
+            resetAfterHold = true
+            // dự phòng: nếu sau 3 s vẫn chưa thấy "Hold:0" thì reset luôn
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.resetAfterHold else { return }
+                    self.resetAfterHold = false
+                    self.port.write(Data([0x18]))
+                }
+            }
+        } else {
+            port.write(Data([0x18]))
+        }
+        waitingOk = false
+        if jobRunning { append("■ Đã dừng job") }
+        jobRunning = false; jobPaused = false
+    }
+
+    private func pump() {
+        guard isConnected, !waitingOk else { return }
+        var next: String?
+        if !pendingCommands.isEmpty { next = pendingCommands.removeFirst() }
+        else if jobRunning, !queue.isEmpty { next = queue.removeFirst() }
+        guard let line = next else {
+            if jobRunning && queue.isEmpty {
+                jobRunning = false; progress = 1
+                append("✓ Hoàn tất job")
+            }
+            return
+        }
+        waitingOk = true
+        lastSentLine = line
+        port.writeLine(line)
+        if !jobRunning || jobTotal < 400 { append("→ \(line)") }
+        if jobRunning, jobTotal > 0 { progress = Double(jobTotal - queue.count) / Double(jobTotal) }
+    }
+
+    // MARK: Phản hồi
+
+    private func handle(_ line: String) {
+        if line.hasPrefix("<") { parseStatus(line); return }
+        if line == "ok" {
+            waitingOk = false
+            pump()
+            return
+        }
+        if line.hasPrefix("error") {
+            append("✕ \(line)  (lệnh: \(lastSentLine))")
+            let cmd = lastSentLine.uppercased()
+            if cmd.contains("M7") || cmd.contains("M8") || cmd.contains("M9") {
+                airError = "Bo mạch không nhận lệnh khí thổi \(lastSentLine) (\(line)). Thử đổi M7/M8, hoặc bo không có cổng Air Assist."
+                append("✕ \(airError!)")
+            }
+            waitingOk = false
+            pump()
+            return
+        }
+        if line.hasPrefix("ALARM") {
+            append("⚠︎ \(line) – bấm Mở khoá ($X)")
+            state = .alarm
+            pointerWasTurnedOff()
+            queue.removeAll(); jobRunning = false; waitingOk = false
+            return
+        }
+        if line.hasPrefix("Grbl") {
+            append("» \(line)")
+            waitingOk = false
+            airFlood = false; airMist = false      // reset → GRBL tắt khí thổi
+            pointerWasTurnedOff()                   // reset → GRBL tắt laser
+            pump()
+            checkStoredOrigin()
+            return
+        }
+        if line.hasPrefix("[G54:") {
+            append("← \(line)")
+            let nums = line.dropFirst(5).dropLast().split(separator: ",").compactMap { Double($0) }
+            if nums.count >= 2, abs(nums[0]) > 0.001 || abs(nums[1]) > 0.001 {
+                append(String(format: "⚠︎ Máy đang lưu gốc G54 cũ (X %.1f Y %.1f) – nguyên nhân gốc bị lệch. Đưa về 0.", nums[0], nums[1]))
+                send("G10 L2 P1 X0 Y0")
+            }
+            return
+        }
+        append("← \(line)")
+    }
+
+    private func parseStatus(_ s: String) {
+        let body = s.trimmingCharacters(in: CharacterSet(charactersIn: "<>"))
+        let parts = body.split(separator: "|")
+        if let st = parts.first {
+            let ns: MachineState
+            switch st.split(separator: ":").first ?? "" {
+            case "Idle": ns = .idle
+            case "Run": ns = .run
+            case "Hold": ns = .hold
+            case "Jog": ns = .jog
+            case "Alarm": ns = .alarm
+            case "Door": ns = .door
+            case "Home": ns = .home
+            default: ns = .unknown
+            }
+            if ns != state { state = ns }          // chỉ cập nhật khi đổi để giao diện không vẽ lại liên tục
+            // DỪNG đã hãm xong (Hold:0) → reset an toàn, không mất vị trí
+            if resetAfterHold && st == "Hold:0" {
+                resetAfterHold = false
+                port.write(Data([0x18]))
+            }
+        }
+        // Trường A: chỉ có khi có phụ kiện đang bật; Ov: gửi định kỳ cùng A: → có Ov mà không có A = tắt hết
+        let accessory = parts.first { $0.hasPrefix("A:") }
+        if let a = accessory {
+            let flags = a.dropFirst(2)
+            let f = flags.contains("F"), m = flags.contains("M")
+            if airFlood != f { airFlood = f }
+            if airMist != m { airMist = m }
+        } else if parts.contains(where: { $0.hasPrefix("Ov:") }) {
+            if airFlood != false { airFlood = false }
+            if airMist != false { airMist = false }
+        }
+        // GRBL báo MPos (toạ độ máy) hoặc WPos (toạ độ làm việc); WCO = độ lệch giữa hai loại
+        var mpos: [Double]?, wpos: [Double]?
+        for p in parts {
+            let nums = p.split(separator: ":").last.map { $0.split(separator: ",").compactMap { Double($0) } } ?? []
+            if p.hasPrefix("MPos:") { mpos = nums }
+            else if p.hasPrefix("WPos:") { wpos = nums }
+            else if p.hasPrefix("WCO:"), nums.count >= 2 {
+                wco = nums
+                if abs(wcoX - nums[0]) > 0.001 { wcoX = nums[0] }
+                if abs(wcoY - nums[1]) > 0.001 { wcoY = nums[1] }
+            }
+        }
+        var xy: [Double]?
+        if let w = wpos { xy = w } else if let m = mpos, m.count >= 2 { xy = [m[0] - wco[0], m[1] - wco[1]] }
+        if let v = xy, v.count >= 2 {
+            if abs(v[0] - posX) > 0.01 { posX = v[0] }
+            if abs(v[1] - posY) > 0.01 { posY = v[1] }
+        }
+    }
+
+    private func append(_ s: String) {
+        log.append(s)
+        if log.count > 500 { log.removeFirst(log.count - 500) }
+    }
+}

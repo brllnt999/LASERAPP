@@ -1,0 +1,310 @@
+import Foundation
+import CoreGraphics
+
+enum LayerKind: String, Codable { case line = "Nét (Line)", image = "Khắc ảnh (Image)" }
+enum DitherMode: String, Codable, CaseIterable, Identifiable {
+    case floyd = "Floyd–Steinberg", jarvis = "Jarvis", threshold = "Ngưỡng (đen/trắng)"
+    var id: String { rawValue }
+}
+
+/// Một lớp gia công: nhóm nét cùng màu, hoặc một ảnh khắc.
+struct LaserLayer: Identifiable {
+    let id = UUID()
+    var name: String
+    var color: String
+    var kind: LayerKind
+    var enabled = true
+    var power: Double          // %
+    var speed: Double          // mm/phút
+    var passes: Int
+    var polylines: [[CGPoint]] = []     // mm, toạ độ tài liệu (Y xuống)
+    var raster: RasterItem? = nil
+    var dpi: Double = 254
+    var dither: DitherMode = .jarvis
+    var order: Int = 0
+    var airAssist: Bool = true          // bật khí thổi (M8/M7) khi chạy lớp này
+
+    /// Thông số mặc định theo màu (quy ước file của mình: đỏ = cắt, xanh dương = hằn, đen = nét khắc, xanh lá = căn chỉnh).
+    static func defaults(for color: String) -> (name: String, power: Double, speed: Double, passes: Int, enabled: Bool, order: Int) {
+        switch color.uppercased() {
+        case "#FF0000", "#E00000": return ("Cắt", 95, 900, 1, true, 30)
+        case "#0000FF", "#0050FF": return ("Hằn / đường may", 18, 3000, 1, true, 20)
+        case "#000000", "#333333": return ("Khắc nét", 20, 2000, 1, true, 15)
+        case "#00E000", "#00A040", "#008000", "#00FF00": return ("Căn chỉnh (tắt)", 5, 4000, 1, false, 5)
+        default: return ("Nét \(color)", 20, 2000, 1, true, 18)
+        }
+    }
+}
+
+/// Thông số lưu sẵn cho một loại vật liệu.
+struct MaterialPreset: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var name: String
+    var cutPower: Double, cutSpeed: Double, cutPasses: Int
+    var scorePower: Double, scoreSpeed: Double
+    var linePower: Double, lineSpeed: Double
+    var imagePower: Double, imageSpeed: Double, imageDPI: Double
+
+    static let builtIn: [MaterialPreset] = [
+        MaterialPreset(name: "Da bò lạng 0.6–0.8 mm", cutPower: 95, cutSpeed: 900, cutPasses: 1,
+                       scorePower: 18, scoreSpeed: 3000, linePower: 20, lineSpeed: 2000,
+                       imagePower: 30, imageSpeed: 3500, imageDPI: 254),
+        MaterialPreset(name: "Da 1.0–1.2 mm", cutPower: 100, cutSpeed: 550, cutPasses: 2,
+                       scorePower: 20, scoreSpeed: 3000, linePower: 22, lineSpeed: 2000,
+                       imagePower: 32, imageSpeed: 3500, imageDPI: 254),
+        MaterialPreset(name: "Da 1.5–2.0 mm", cutPower: 100, cutSpeed: 350, cutPasses: 3,
+                       scorePower: 22, scoreSpeed: 2500, linePower: 25, lineSpeed: 1800,
+                       imagePower: 35, imageSpeed: 3000, imageDPI: 254),
+        MaterialPreset(name: "Bìa cứng (cắt thử)", cutPower: 80, cutSpeed: 800, cutPasses: 1,
+                       scorePower: 10, scoreSpeed: 3000, linePower: 12, lineSpeed: 2500,
+                       imagePower: 20, imageSpeed: 4000, imageDPI: 254),
+        // ---- Giấy (số khởi điểm cho laser diode 10 W – luôn chạy bảng thử trước) ----
+        MaterialPreset(name: "Giấy kraft / giấy màu 0.2 mm", cutPower: 60, cutSpeed: 2500, cutPasses: 1,
+                       scorePower: 8, scoreSpeed: 4000, linePower: 12, lineSpeed: 4000,
+                       imagePower: 15, imageSpeed: 5000, imageDPI: 254),
+        MaterialPreset(name: "Giấy bìa / carton 1–2 mm", cutPower: 100, cutSpeed: 700, cutPasses: 1,
+                       scorePower: 12, scoreSpeed: 3500, linePower: 18, lineSpeed: 3000,
+                       imagePower: 22, imageSpeed: 4500, imageDPI: 254),
+        // ---- Gỗ ----
+        MaterialPreset(name: "Gỗ basswood (bồ đề) 3 mm", cutPower: 100, cutSpeed: 300, cutPasses: 2,
+                       scorePower: 25, scoreSpeed: 3000, linePower: 40, lineSpeed: 3000,
+                       imagePower: 35, imageSpeed: 3500, imageDPI: 254),
+        MaterialPreset(name: "Ván ép (plywood) 3 mm", cutPower: 100, cutSpeed: 280, cutPasses: 3,
+                       scorePower: 25, scoreSpeed: 3000, linePower: 40, lineSpeed: 3000,
+                       imagePower: 35, imageSpeed: 3500, imageDPI: 254),
+        MaterialPreset(name: "MDF 3 mm", cutPower: 100, cutSpeed: 220, cutPasses: 3,
+                       scorePower: 25, scoreSpeed: 3000, linePower: 35, lineSpeed: 3000,
+                       imagePower: 30, imageSpeed: 3500, imageDPI: 254),
+        MaterialPreset(name: "Gỗ thông / gỗ tự nhiên (chỉ khắc)", cutPower: 100, cutSpeed: 250, cutPasses: 3,
+                       scorePower: 25, scoreSpeed: 3000, linePower: 40, lineSpeed: 3000,
+                       imagePower: 35, imageSpeed: 3000, imageDPI: 254),
+        // ---- Kim loại: CHỈ KHẮC BỀ MẶT, diode 10 W không cắt được kim loại ----
+        MaterialPreset(name: "Nhôm anod hoá (chỉ khắc, không cắt)", cutPower: 0, cutSpeed: 1000, cutPasses: 1,
+                       scorePower: 0, scoreSpeed: 1000, linePower: 90, lineSpeed: 1500,
+                       imagePower: 90, imageSpeed: 1500, imageDPI: 318),
+        MaterialPreset(name: "Inox + thuốc đánh dấu (chỉ khắc)", cutPower: 0, cutSpeed: 1000, cutPasses: 1,
+                       scorePower: 0, scoreSpeed: 1000, linePower: 100, lineSpeed: 600,
+                       imagePower: 100, imageSpeed: 800, imageDPI: 318),
+    ]
+}
+
+/// Sinh G-code GRBL từ các lớp.
+struct GCodeBuilder {
+    var docHeight: Double          // mm – để lật trục Y (SVG xuống → máy lên)
+    var offsetX: Double = 0        // vị trí góc dưới-trái thiết kế trên bàn máy
+    var offsetY: Double = 0
+    var sMax: Double = 1000        // $30 của S10
+    var overscan: Double = 2.0     // mm chạy đà khi khắc ảnh
+    var airOn: String = "M8"       // lệnh bật khí thổi (M8, hoặc M7 tuỳ bo mạch)
+    var airEnabled = true          // máy có bộ khí thổi tự động
+
+    func m(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x + offsetX, y: docHeight - p.y + offsetY) }
+    private func s(_ pct: Double) -> Int { Int((max(0, min(100, pct)) / 100 * sMax).rounded()) }
+    private func f(_ v: Double) -> String { String(format: "%.3f", v) }
+
+    func build(_ layers: [LaserLayer]) -> [String] {
+        var g = ["; LASERAPP – G-code cho GRBL", "G21", "G90", "M5 S0"]
+        for L in layers.filter({ $0.enabled }).sorted(by: { $0.order < $1.order }) {
+            g.append("; --- \(L.name) (\(Int(L.power))% / \(Int(L.speed)) mm/min x\(L.passes))")
+            let air = airEnabled && L.airAssist
+            g.append(air ? airOn : "M9")
+            switch L.kind {
+            case .line: g += vector(L)
+            case .image: g += raster(L)
+            }
+        }
+        g += ["M5 S0", "M9", "G0 X\(f(offsetX)) Y\(f(offsetY))"]
+        return g
+    }
+
+    // MARK: Vector
+
+    private func vector(_ L: LaserLayer) -> [String] {
+        var out: [String] = []
+        // cắt hình bên trong trước, viền ngoài sau (theo diện tích khung bao tăng dần)
+        let polys = L.polylines.filter { $0.count >= 2 }.sorted { area($0) < area($1) }
+        let sv = s(L.power)
+        out.append("M4 S0")
+        for _ in 0..<max(1, L.passes) {
+            for poly in polys {
+                let p0 = m(poly[0])
+                out.append("G0 X\(f(p0.x)) Y\(f(p0.y))")
+                var first = true
+                for p in poly.dropFirst() {
+                    let q = m(p)
+                    if first {
+                        out.append("G1 X\(f(q.x)) Y\(f(q.y)) S\(sv) F\(Int(L.speed))"); first = false
+                    } else {
+                        out.append("G1 X\(f(q.x)) Y\(f(q.y))")
+                    }
+                }
+            }
+        }
+        out.append("M5 S0")
+        return out
+    }
+
+    private func area(_ p: [CGPoint]) -> Double {
+        let xs = p.map(\.x), ys = p.map(\.y)
+        return (xs.max()! - xs.min()!) * (ys.max()! - ys.min()!)
+    }
+
+    // MARK: Ảnh
+
+    private func raster(_ L: LaserLayer) -> [String] {
+        guard let R = L.raster, let bits = Self.dither(R.image, rect: R.rect, dpi: L.dpi, mode: L.dither) else { return [] }
+        let (w, h, burn) = bits
+        let step = 25.4 / L.dpi
+        let sv = s(L.power)
+        var out = ["M4 S0", "G1 F\(Int(L.speed))"]
+        var dir = true
+        for _ in 0..<max(1, L.passes) {
+            for r in 0..<h {
+                // tìm các đoạn cần đốt trong hàng
+                var runs: [(Int, Int)] = []
+                var c = 0
+                while c < w {
+                    if burn[r * w + c] {
+                        let s0 = c
+                        while c < w && burn[r * w + c] { c += 1 }
+                        runs.append((s0, c))
+                    } else { c += 1 }
+                }
+                if runs.isEmpty { continue }
+                let yDoc = R.rect.minY + (Double(r) + 0.5) * step
+                let y = docHeight - yDoc + offsetY
+                let x0 = R.rect.minX + offsetX
+                if !dir { runs = runs.reversed().map { ($0.1, $0.0) } }
+                let startX = x0 + Double(runs[0].0) * step + (dir ? -overscan : overscan)
+                out.append("G0 X\(f(startX)) Y\(f(y))")
+                for (a, b) in runs {
+                    out.append("G1 X\(f(x0 + Double(a) * step)) S0")
+                    out.append("G1 X\(f(x0 + Double(b) * step)) S\(sv)")
+                }
+                let endX = x0 + Double(runs.last!.1) * step + (dir ? overscan : -overscan)
+                out.append("G1 X\(f(endX)) S0")
+                dir.toggle()
+            }
+        }
+        out.append("M5 S0")
+        return out
+    }
+
+    /// Ảnh → lưới điểm đốt (true = đốt) theo dpi khắc.
+    static func dither(_ img: CGImage, rect: CGRect, dpi: Double, mode: DitherMode) -> (Int, Int, [Bool])? {
+        let w = max(1, Int((rect.width / 25.4 * dpi).rounded()))
+        let h = max(1, Int((rect.height / 25.4 * dpi).rounded()))
+        guard w * h < 40_000_000,
+              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
+        else { return nil }
+        ctx.setFillColor(gray: 1, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.interpolationQuality = .high
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let data = ctx.data else { return nil }
+        let px = data.bindMemory(to: UInt8.self, capacity: w * h)
+        var g = [Float](repeating: 0, count: w * h)
+        for i in 0..<(w * h) { g[i] = Float(px[i]) }
+        var out = [Bool](repeating: false, count: w * h)
+
+        let jarvisKernel: [(Int, Int, Float)] = [(1,0,7),(2,0,5),(-2,1,3),(-1,1,5),(0,1,7),(1,1,5),(2,1,3),
+                                                 (-2,2,1),(-1,2,3),(0,2,5),(1,2,3),(2,2,1)]
+        func spread(_ x: Int, _ y: Int, _ e: Float) {
+            guard x >= 0, x < w, y < h else { return }
+            g[y * w + x] += e
+        }
+        for y in 0..<h {
+            for x in 0..<w {
+                let i = y * w + x
+                let old = g[i]
+                let new: Float = old < 128 ? 0 : 255
+                out[i] = new == 0
+                let e = old - new
+                switch mode {
+                case .threshold: break
+                case .floyd:
+                    spread(x + 1, y, e * 7 / 16); spread(x - 1, y + 1, e * 3 / 16)
+                    spread(x, y + 1, e * 5 / 16); spread(x + 1, y + 1, e * 1 / 16)
+                case .jarvis:
+                    for (dx, dy, wgt) in jarvisKernel { spread(x + dx, y + dy, e * wgt / 48) }
+                }
+            }
+        }
+        return (w, h, out)
+    }
+
+    // MARK: Bảng thử vật liệu
+
+    enum TestMode: String, CaseIterable, Identifiable { case engrave = "Khắc (tô kín ô)", cut = "Cắt (viền ô)"; var id: String { rawValue } }
+
+    /// Lưới ô thử: cột = công suất tăng dần (trái → phải), hàng = tốc độ tăng dần (dưới → trên).
+    /// Gốc lưới = (offsetX, offsetY). Mỗi ô có một vạch nhỏ ở góc dưới-trái để biết hướng.
+    func testGrid(mode: TestMode, powers: [Double], speeds: [Double], cell: Double = 8, gap: Double = 3,
+                  interval: Double = 0.1, passes: Int = 1, air: Bool) -> [String] {
+        var g = ["; LASERAPP – bảng thử vật liệu", "G21", "G90", "M5 S0", air && airEnabled ? airOn : "M9", "M4 S0"]
+        for (r, sp) in speeds.enumerated() {
+            for (c, pw) in powers.enumerated() {
+                let x0 = offsetX + Double(c) * (cell + gap), y0 = offsetY + Double(r) * (cell + gap)
+                let sv = s(pw)
+                g.append("; ô cột \(c + 1) (\(Int(pw))%) – hàng \(r + 1) (\(Int(sp)) mm/min)")
+                for _ in 0..<max(1, passes) {
+                    switch mode {
+                    case .cut:
+                        g.append("G0 X\(f(x0)) Y\(f(y0))")
+                        g.append("G1 X\(f(x0 + cell)) Y\(f(y0)) S\(sv) F\(Int(sp))")
+                        g.append("G1 X\(f(x0 + cell)) Y\(f(y0 + cell))")
+                        g.append("G1 X\(f(x0)) Y\(f(y0 + cell))")
+                        g.append("G1 X\(f(x0)) Y\(f(y0))")
+                    case .engrave:
+                        var y = y0, dir = true
+                        g.append("G0 X\(f(x0)) Y\(f(y0))")
+                        while y <= y0 + cell + 1e-6 {
+                            g.append("G1 X\(f(dir ? x0 : x0 + cell)) Y\(f(y)) S0 F\(Int(sp))")
+                            g.append("G1 X\(f(dir ? x0 + cell : x0)) S\(sv)")
+                            dir.toggle(); y += interval
+                        }
+                    }
+                }
+            }
+        }
+        // vạch đánh dấu góc gốc (dưới-trái) = công suất thấp nhất, tốc độ chậm nhất
+        g += ["G0 X\(f(offsetX - 3)) Y\(f(offsetY - 3))", "G1 X\(f(offsetX + 4)) Y\(f(offsetY - 3)) S\(s(30)) F2000",
+              "G0 X\(f(offsetX - 3)) Y\(f(offsetY - 3))", "G1 X\(f(offsetX - 3)) Y\(f(offsetY + 4)) S\(s(30))",
+              "M5 S0", "M9", "G0 X\(f(offsetX)) Y\(f(offsetY))"]
+        return g
+    }
+
+    // MARK: Khung bao & thời gian
+
+    func bounds(_ layers: [LaserLayer]) -> CGRect? {
+        var r: CGRect?
+        for L in layers where L.enabled {
+            var pts: [CGPoint] = L.polylines.flatMap { $0 }
+            if let R = L.raster { pts += [CGPoint(x: R.rect.minX, y: R.rect.minY), CGPoint(x: R.rect.maxX, y: R.rect.maxY)] }
+            for p in pts.map(m) {
+                let pr = CGRect(origin: p, size: .zero)
+                r = r.map { $0.union(pr) } ?? pr
+            }
+        }
+        return r
+    }
+
+    func estimateMinutes(_ layers: [LaserLayer]) -> Double {
+        var t = 0.0
+        for L in layers where L.enabled {
+            switch L.kind {
+            case .line:
+                var len = 0.0
+                for p in L.polylines { for k in 1..<max(1, p.count) { len += hypot(p[k].x - p[k-1].x, p[k].y - p[k-1].y) } }
+                t += len * Double(max(1, L.passes)) / max(1, L.speed)
+            case .image:
+                if let R = L.raster {
+                    let rows = R.rect.height / (25.4 / L.dpi)
+                    t += rows * (R.rect.width + 2 * overscan) * Double(max(1, L.passes)) / max(1, L.speed)
+                }
+            }
+        }
+        return t
+    }
+}
