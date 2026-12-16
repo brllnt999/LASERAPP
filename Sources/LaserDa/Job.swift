@@ -3,8 +3,9 @@ import CoreGraphics
 
 enum LayerKind: String, Codable { case line = "Nét (Line)", image = "Khắc ảnh (Image)" }
 enum DitherMode: String, Codable, CaseIterable, Identifiable {
-    case floyd = "Floyd–Steinberg", jarvis = "Jarvis", threshold = "Ngưỡng (đen/trắng)"
     case grayscale = "Thang xám (đổi công suất)"
+    case jarvis = "Jarvis", stucki = "Stucki", atkinson = "Atkinson", floyd = "Floyd–Steinberg"
+    case threshold = "Ngưỡng (đen/trắng)"
     var id: String { rawValue }
 }
 
@@ -20,6 +21,23 @@ struct LaserLayer: Identifiable {
     /// Thang xám: công suất (%) ở 5 mức độ đậm của ảnh – rất nhạt, nhạt, giữa, đậm, đen.
     /// Giữa các mức nội suy thẳng. Chỉnh theo dải thử trên vật liệu thật để tông ảnh ra đúng.
     var grayCurve: [Double] = [5, 11, 17, 24, 30]
+
+    // Chỉnh ảnh trước khi khắc (như "Adjust Image" của LightBurn)
+    var brightness: Double = 0       // -100…100
+    var contrast: Double = 0         // -100…100
+    var gamma: Double = 1            // 0.3…3; > 1 làm tông giữa đậm hơn
+    var negative = false             // âm bản (đốt chỗ sáng)
+    // Quét
+    var bidirectional = true         // khắc cả 2 chiều (nhanh); tắt = 1 chiều (nét hơn trên máy dây đai)
+    var scanOffset: Double = 0       // mm – bù lệch giữa 2 chiều quét (như "Scanning Offset" của LightBurn)
+
+    /// Khoảng cách giữa 2 dòng quét (mm) theo dpi.
+    var lineInterval: Double { 25.4 / max(1, dpi) }
+
+    /// Đưa các chỉnh ảnh về mặc định.
+    mutating func resetImageAdjust() {
+        brightness = 0; contrast = 0; gamma = 1; negative = false; bidirectional = true; scanOffset = 0
+    }
 
     static let grayCurveLabels = ["Rất nhạt", "Nhạt", "Giữa", "Đậm", "Đen"]
 
@@ -114,7 +132,15 @@ struct GCodeBuilder {
     var offsetX: Double = 0        // vị trí góc dưới-trái thiết kế trên bàn máy
     var offsetY: Double = 0
     var sMax: Double = 1000        // $30 của S10
-    var overscan: Double = 2.0     // mm chạy đà khi khắc ảnh
+    var overscan: Double = 2.0     // mm chạy đà tối thiểu khi khắc ảnh
+    var accel: Double = 1000       // mm/s² – gia tốc ước lượng (thấp = an toàn) để tính quãng chạy đà
+
+    /// Quãng chạy đà đủ để đầu laser đạt đúng tốc độ trước khi đốt (LightBurn tự tính theo tốc độ):
+    /// v² / (2a) cộng 20 %, không dưới `overscan`.
+    func overscanFor(speed: Double) -> Double {
+        let v = speed / 60
+        return max(overscan, (v * v / (2 * accel) * 1.2 * 10).rounded(.up) / 10)
+    }
     var airOn: String = "M8"       // lệnh bật khí thổi (M8, hoặc M7 tuỳ bo mạch)
     var airEnabled = true          // máy có bộ khí thổi tự động
 
@@ -199,7 +225,8 @@ struct GCodeBuilder {
     // MARK: Ảnh
 
     private func raster(_ L: LaserLayer) -> [String] {
-        guard let R = L.raster, let lv = Self.dither(R.image, rect: R.rect, dpi: L.dpi, mode: L.dither) else { return [] }
+        guard let R = L.raster, let lv = Self.dither(L) else { return [] }
+        let overscan = overscanFor(speed: L.speed)
         let (w, h, level) = lv
         let step = 25.4 / L.dpi
         let sHi = s(L.power)
@@ -234,7 +261,8 @@ struct GCodeBuilder {
                 if runs.isEmpty { continue }
                 let yDoc = R.rect.minY + (Double(r) + 0.5) * step
                 let y = docHeight - yDoc + offsetY
-                let x0 = R.rect.minX + offsetX
+                // chiều ngược: cộng bù lệch để 2 chiều quét khớp nhau
+                let x0 = R.rect.minX + offsetX + (dir ? 0 : L.scanOffset)
                 if !dir { runs = runs.reversed().map { ($0.1, $0.0, $0.2) } }
                 let startX = x0 + Double(runs[0].0) * step + (dir ? -overscan : overscan)
                 out.append("G0 X\(f(startX)) Y\(f(y))")
@@ -246,7 +274,7 @@ struct GCodeBuilder {
                 }
                 let endX = x0 + Double(runs.last!.1) * step + (dir ? overscan : -overscan)
                 out.append("G1 X\(f(endX)) S0")
-                dir.toggle()
+                if L.bidirectional { dir.toggle() }
             }
         }
         out.append("M5 S0")
@@ -254,8 +282,11 @@ struct GCodeBuilder {
     }
 
     /// Ảnh → lưới mức đốt theo dpi khắc: 0 = không đốt, 255 = đốt mạnh nhất.
-    /// Dither (Jarvis, Floyd, ngưỡng): chỉ có 0 hoặc 255. Thang xám: 0…255 theo độ đậm của ảnh.
-    static func dither(_ img: CGImage, rect: CGRect, dpi: Double, mode: DitherMode) -> (Int, Int, [UInt8])? {
+    /// Đã áp chỉnh ảnh (sáng, tương phản, gamma, âm bản) của lớp.
+    /// Dither: chỉ có 0 hoặc 255. Thang xám: 0…255 theo độ đậm của ảnh.
+    static func dither(_ L: LaserLayer) -> (Int, Int, [UInt8])? {
+        guard let R = L.raster else { return nil }
+        let rect = R.rect, dpi = L.dpi, mode = L.dither
         let w = max(1, Int((rect.width / 25.4 * dpi).rounded()))
         let h = max(1, Int((rect.height / 25.4 * dpi).rounded()))
         guard w * h < 40_000_000,
@@ -265,45 +296,77 @@ struct GCodeBuilder {
         ctx.setFillColor(gray: 1, alpha: 1)
         ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
         ctx.interpolationQuality = .high
-        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.draw(R.image, in: CGRect(x: 0, y: 0, width: w, height: h))
         guard let data = ctx.data else { return nil }
         let px = data.bindMemory(to: UInt8.self, capacity: w * h)
+
+        // bảng chỉnh tông 256 mức: độ sáng (0 = đen, 1 = trắng)
+        let cf = L.contrast >= 0 ? 1 + L.contrast / 50 : 1 + L.contrast / 100
+        let lut: [Float] = (0...255).map { v in
+            var x = Double(v) / 255
+            if L.negative { x = 1 - x }
+            x += L.brightness / 200
+            x = (x - 0.5) * cf + 0.5
+            x = min(1, max(0, x))
+            x = pow(x, max(0.1, L.gamma))
+            return Float(x * 255)
+        }
+
         if mode == .grayscale {
             var out = [UInt8](repeating: 0, count: w * h)
             for i in 0..<(w * h) {
-                let burn = 255 - Int(px[i])
+                let burn = 255 - Int(lut[Int(px[i])].rounded())
                 out[i] = burn < 8 ? 0 : UInt8(burn)      // gần trắng thì bỏ qua
             }
             return (w, h, out)
         }
         var g = [Float](repeating: 0, count: w * h)
-        for i in 0..<(w * h) { g[i] = Float(px[i]) }
+        for i in 0..<(w * h) { g[i] = lut[Int(px[i])] }
         var out = [UInt8](repeating: 0, count: w * h)
 
-        let jarvisKernel: [(Int, Int, Float)] = [(1,0,7),(2,0,5),(-2,1,3),(-1,1,5),(0,1,7),(1,1,5),(2,1,3),
-                                                 (-2,2,1),(-1,2,3),(0,2,5),(1,2,3),(2,2,1)]
-        func spread(_ x: Int, _ y: Int, _ e: Float) {
-            guard x >= 0, x < w, y < h else { return }
-            g[y * w + x] += e
+        // nhân khuếch tán sai số: (dx, dy, trọng số), chia cho tổng
+        let kernel: [(Int, Int, Float)]
+        let div: Float
+        switch mode {
+        case .floyd: kernel = [(1,0,7),(-1,1,3),(0,1,5),(1,1,1)]; div = 16
+        case .jarvis: kernel = [(1,0,7),(2,0,5),(-2,1,3),(-1,1,5),(0,1,7),(1,1,5),(2,1,3),
+                                (-2,2,1),(-1,2,3),(0,2,5),(1,2,3),(2,2,1)]; div = 48
+        case .stucki: kernel = [(1,0,8),(2,0,4),(-2,1,2),(-1,1,4),(0,1,8),(1,1,4),(2,1,2),
+                                (-2,2,1),(-1,2,2),(0,2,4),(1,2,2),(2,2,1)]; div = 42
+        case .atkinson: kernel = [(1,0,1),(2,0,1),(-1,1,1),(0,1,1),(1,1,1),(0,2,1)]; div = 8   // chỉ lan 6/8: tương phản cao, ít lốm đốm
+        case .threshold, .grayscale: kernel = []; div = 1
         }
+        // quét rắn bò (dòng chẵn trái→phải, dòng lẻ phải→trái) để không bị vệt chéo
         for y in 0..<h {
-            for x in 0..<w {
+            let rev = y % 2 == 1
+            for k in 0..<w {
+                let x = rev ? w - 1 - k : k
                 let i = y * w + x
                 let old = g[i]
                 let new: Float = old < 128 ? 0 : 255
                 out[i] = new == 0 ? 255 : 0
                 let e = old - new
-                switch mode {
-                case .threshold, .grayscale: break
-                case .floyd:
-                    spread(x + 1, y, e * 7 / 16); spread(x - 1, y + 1, e * 3 / 16)
-                    spread(x, y + 1, e * 5 / 16); spread(x + 1, y + 1, e * 1 / 16)
-                case .jarvis:
-                    for (dx, dy, wgt) in jarvisKernel { spread(x + dx, y + dy, e * wgt / 48) }
+                if kernel.isEmpty || e == 0 { continue }
+                for (dx, dy, wgt) in kernel {
+                    let xx = rev ? x - dx : x + dx, yy = y + dy
+                    guard xx >= 0, xx < w, yy < h else { continue }
+                    g[yy * w + xx] += e * wgt / div
                 }
             }
         }
         return (w, h, out)
+    }
+
+    /// Ảnh xám cho xem trước đúng như sẽ khắc (đen = đốt mạnh).
+    static func processedPreview(_ L: LaserLayer) -> CGImage? {
+        guard let (w, h, lv) = dither(L) else { return nil }
+        var px = lv.map { 255 - $0 }
+        return px.withUnsafeMutableBytes { buf -> CGImage? in
+            guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
+            else { return nil }
+            return ctx.makeImage()
+        }
     }
 
     // MARK: Dải thử thang xám
@@ -316,7 +379,7 @@ struct GCodeBuilder {
         let wMM0 = Double(n) * cell + Double(n - 1) * gap, hMM0 = cell
         let w = Int((wMM0 * pxPerMM).rounded()), h = Int((hMM0 * pxPerMM).rounded())
         let wMM = Double(w) / pxPerMM, hMM = Double(h) / pxPerMM
-        let margin = overscan + 1          // lùi vào để đường chạy đà không vượt ra ngoài gốc
+        let margin = overscanFor(speed: L.speed) + 1          // lùi vào để đường chạy đà không vượt ra ngoài gốc
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
                                   space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return [] }
         ctx.setFillColor(gray: 1, alpha: 1)
@@ -330,6 +393,8 @@ struct GCodeBuilder {
         guard let img = ctx.makeImage() else { return [] }
         var layer = L
         layer.dither = .grayscale
+        layer.resetImageAdjust()           // ô thử: đúng mức xám, không chỉnh ảnh
+        layer.bidirectional = L.bidirectional; layer.scanOffset = L.scanOffset
         layer.raster = RasterItem(image: img, rect: CGRect(x: margin, y: 0, width: wMM, height: hMM))
         var b = self
         b.docHeight = hMM + margin         // ô nằm từ Y = lề + 3 mm trở lên
@@ -407,7 +472,8 @@ struct GCodeBuilder {
             case .image:
                 if let R = L.raster {
                     let rows = R.rect.height / (25.4 / L.dpi)
-                    t += rows * (R.rect.width + 2 * overscan) * Double(max(1, L.passes)) / max(1, L.speed)
+                    let back = L.bidirectional ? 0 : (R.rect.width + 2 * overscanFor(speed: L.speed)) / 6000 * max(1, L.speed)
+                    t += rows * (R.rect.width + 2 * overscanFor(speed: L.speed) + back) * Double(max(1, L.passes)) / max(1, L.speed)
                 }
             }
         }

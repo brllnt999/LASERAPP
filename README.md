@@ -66,6 +66,14 @@ Có thể **xuất G-code** (nút ⇪) để chạy bằng phần mềm khác.
 - **Chạy dải thử 10 mức xám…**: khắc 10 ô 8 × 8 mm từ nhạt tới đen tại gốc + lề, bằng thông số của lớp. So từng ô với ảnh: mức nào quá nhạt thì tăng, các ô dính màu nhau thì giãn khoảng cách giữa các mức.
 - Da: thử 127–170 dpi, khoảng 5–35 %.
 
+## 5c. Chất lượng khắc ảnh (tham khảo cách LightBurn làm)
+- **Công suất**: kéo thanh trượt hoặc gõ số vào ô bên cạnh (bước 0.5 %).
+- **Dither**: Thang xám, Jarvis, Stucki, Atkinson, Floyd–Steinberg, Ngưỡng. Khuếch tán sai số chạy kiểu rắn bò nên không bị vệt chéo. Atkinson tương phản cao, hợp ảnh nét; Jarvis/Stucki mịn cho ảnh chụp.
+- **Chỉnh ảnh**: độ sáng, tương phản, gamma, âm bản – áp trước khi khắc.
+- **Quét**: khắc 2 chiều (nhanh) hoặc 1 chiều (nét hơn); **Bù lệch 2 chiều** (mm) khi cạnh dọc bị răng cưa/bóng mờ.
+- **Chạy đà** tự tính theo tốc độ (v²/2a + 20 %, gia tốc ước lượng 1000 mm/s²) để đốt đúng tốc độ ở mép ảnh.
+- **Xem ảnh sẽ khắc**: xem đúng các điểm sẽ đốt trước khi chạy. Dòng chú thích dưới lớp ảnh cho biết khoảng dòng (mm) theo dpi.
+
 ## 6. Bảng thử vật liệu
 Cột bên trái → **Tạo bảng thử công suất / tốc độ…**: chọn khắc hoặc cắt, khoảng công suất, khoảng tốc độ, số hàng/cột.
 App chạy lưới ô vuông tại vị trí *Vị trí thiết kế trên bàn*. Cột trái → phải = công suất tăng; hàng dưới → trên = tốc độ tăng;

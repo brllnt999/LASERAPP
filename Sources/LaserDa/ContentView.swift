@@ -583,6 +583,19 @@ struct LayerRow: View {
     @EnvironmentObject var grbl: GrblController
 
     private var gray: Bool { layer.kind == .image && layer.dither == .grayscale }
+    @LState private var showPreview = false
+    @LState private var previewImage: CGImage? = nil
+    @LState private var showAdjust = false
+    @LState private var showScan = false
+
+    private func adjustRow(_ title: String, _ v: Binding<Double>, _ r: ClosedRange<Double>, _ step: Double, help: String) -> some View {
+        HStack {
+            Text(title).frame(width: 74, alignment: .leading)
+            Slider(value: v, in: r, step: step)
+            NumberField(value: v, range: r, step: step, width: 48)
+        }
+        .help(help)
+    }
 
     private func setCurve(_ c: [Double]) {
         layer.grayCurve = c
@@ -639,7 +652,8 @@ struct LayerRow: View {
                 HStack {
                     Text("Công suất").frame(width: 70, alignment: .leading)
                     Slider(value: $layer.power, in: 0...100, step: 1)
-                    Text("\(Int(layer.power))%").monospacedDigit().frame(width: 40, alignment: .trailing)
+                    NumberField(value: $layer.power, range: 0...100, step: 0.5, width: 48)
+                    Text("%").font(.caption)
                 }
             }
             HStack {
@@ -658,6 +672,53 @@ struct LayerRow: View {
                     }
                     TextField("dpi", value: $layer.dpi, format: .number).frame(width: 55)
                     Text("dpi").font(.caption)
+                }
+                Text(String(format: "Khoảng dòng %.3f mm · chạy đà %.1f mm mỗi đầu (tự tính theo tốc độ)",
+                            layer.lineInterval, project.builder.overscanFor(speed: layer.speed)))
+                    .font(.caption2).foregroundStyle(.secondary)
+                DisclosureGroup("Chỉnh ảnh (sáng, tương phản, gamma)", isExpanded: $showAdjust) {
+                    adjustRow("Độ sáng", $layer.brightness, -100...100, 1, help: "Dương = sáng hơn (đốt ít hơn)")
+                    adjustRow("Tương phản", $layer.contrast, -100...100, 1, help: "Dương = tách tông rõ hơn")
+                    adjustRow("Gamma", $layer.gamma, 0.3...3, 0.05, help: "> 1 làm tông giữa đậm hơn, < 1 nhạt hơn")
+                    HStack {
+                        Toggle("Âm bản", isOn: $layer.negative)
+                        Spacer()
+                        Button("Mặc định") {
+                            layer.brightness = 0; layer.contrast = 0; layer.gamma = 1; layer.negative = false
+                        }.controlSize(.small)
+                    }
+                }
+                .font(.caption)
+                DisclosureGroup("Quét", isExpanded: $showScan) {
+                    Toggle("Khắc 2 chiều (nhanh hơn)", isOn: $layer.bidirectional)
+                        .help("Tắt = chỉ đốt khi đi một chiều: chậm gần gấp đôi nhưng nét hơn nếu máy bị lệch khi đổi chiều")
+                    if layer.bidirectional {
+                        HStack {
+                            Text("Bù lệch 2 chiều").frame(width: 100, alignment: .leading)
+                            NumberField(value: $layer.scanOffset, range: -1...1, step: 0.01, width: 56)
+                            Text("mm").font(.caption)
+                        }
+                        .help("Nếu cạnh dọc bị răng cưa / bóng mờ: khắc thử rồi chỉnh vài phần trăm mm cho 2 chiều khớp nhau")
+                    }
+                }
+                .font(.caption)
+                Button { previewImage = GCodeBuilder.processedPreview(layer); showPreview = true } label: {
+                    Label("Xem ảnh sẽ khắc", systemImage: "eye")
+                }
+                .controlSize(.small)
+                .popover(isPresented: $showPreview) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let img = previewImage {
+                            Image(decorative: img, scale: 1).resizable().interpolation(.none)
+                                .aspectRatio(contentMode: .fit).frame(maxWidth: 520, maxHeight: 520)
+                                .background(Color.white)
+                            Text(gray ? "Đậm nhạt = công suất thấp/cao (chưa tính bảng 5 mức)." : "Mỗi điểm đen = một chấm đốt.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Text("Không tạo được ảnh xem trước.")
+                        }
+                    }
+                    .padding(10)
                 }
                 Text(gray
                      ? "Thang xám: chạy dải thử, xem ô nào khớp tông Nhạt/Giữa/Đậm của ảnh rồi nhập công suất ô đó. Da: thử 127–170 dpi, 5–35 %."
@@ -685,6 +746,24 @@ struct LayerRow: View {
         Button { project.resetLayer(id) } label: { Label("Khôi phục thông số mặc định", systemImage: "arrow.counterclockwise") }
         Divider()
         Button(role: .destructive) { project.deleteLayer(id) } label: { Label("Xoá lớp", systemImage: "trash") }
+    }
+}
+
+/// Ô nhập số: gõ trực tiếp (Enter hoặc rời ô để nhận), tự giới hạn trong khoảng cho phép.
+struct NumberField: View {
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    var step: Double = 1
+    var width: CGFloat = 48
+
+    var body: some View {
+        TextField("", value: Binding(
+            get: { value },
+            set: { value = min(range.upperBound, max(range.lowerBound, ($0 / step).rounded() * step)) }),
+                  format: .number.precision(.fractionLength(0...2)))
+            .multilineTextAlignment(.trailing)
+            .monospacedDigit()
+            .frame(width: width)
     }
 }
 

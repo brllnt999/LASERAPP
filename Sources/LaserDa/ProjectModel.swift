@@ -68,7 +68,9 @@ final class ProjectModel: ObservableObject {
               a.offsetX == b.offsetX, a.offsetY == b.offsetY, a.layers.count == b.layers.count else { return false }
         return zip(a.layers, b.layers).allSatisfy { x, y in
             x.id == y.id && x.name == y.name && x.enabled == y.enabled && x.power == y.power && x.speed == y.speed &&
-            x.passes == y.passes && x.minPower == y.minPower && x.grayCurve == y.grayCurve && x.dpi == y.dpi && x.dither == y.dither && x.order == y.order && x.airAssist == y.airAssist
+            x.passes == y.passes && x.minPower == y.minPower && x.grayCurve == y.grayCurve &&
+            x.brightness == y.brightness && x.contrast == y.contrast && x.gamma == y.gamma && x.negative == y.negative &&
+            x.bidirectional == y.bidirectional && x.scanOffset == y.scanOffset && x.dpi == y.dpi && x.dither == y.dither && x.order == y.order && x.airAssist == y.airAssist
         }
     }
 
@@ -174,6 +176,7 @@ final class ProjectModel: ObservableObject {
             L.power = p?.imagePower ?? 30; L.speed = p?.imageSpeed ?? 3500; L.dpi = p?.imageDPI ?? 254
             L.passes = 1; L.dither = .jarvis; L.minPower = 5
             L.grayCurve = LaserLayer.linearCurve(5, L.power)
+            L.resetImageAdjust()
         } else {
             let d = LaserLayer.defaults(for: L.color)
             L.power = d.power; L.speed = d.speed; L.passes = d.passes
