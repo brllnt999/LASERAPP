@@ -1,15 +1,21 @@
 import Foundation
 
 /// Cổng serial USB (POSIX termios) – dùng cho chip CH340 của Sculpfun S10.
-final class SerialPort {
+/// Đọc và gửi G-code chạy trên một hàng đợi riêng ưu tiên cao, không phụ thuộc giao diện.
+final class SerialPort: @unchecked Sendable {
     private var fd: Int32 = -1
     private var readSource: DispatchSourceRead?
-    private let queue = DispatchQueue(label: "laserda.serial")
+    /// Hàng đợi đọc/ghi cổng. Bộ gửi G-code (LineStreamer) cũng chạy trên hàng đợi này.
+    let queue = DispatchQueue(label: "laserapp.serial", qos: .userInteractive)
     private var buffer = Data()
+    private var failing = false
 
-    /// Gọi mỗi khi nhận đủ một dòng (không gồm \r\n).
+    /// Gọi trên `queue` mỗi khi nhận đủ một dòng (không gồm \r\n).
     var onLine: ((String) -> Void)?
+    /// Gọi trên luồng chính khi cổng đóng.
     var onClose: (() -> Void)?
+    /// Gọi trên luồng chính khi cổng bị lỗi (rút cáp, máy ngừng nhận dữ liệu…).
+    var onFailure: ((String) -> Void)?
 
     var isOpen: Bool { fd >= 0 }
 
@@ -43,6 +49,7 @@ final class SerialPort {
             throw SerialError.configFailed
         }
         tcflush(f, TCIOFLUSH)
+        queue.sync { buffer.removeAll(); failing = false }
         fd = f
 
         let src = DispatchSource.makeReadSource(fileDescriptor: f, queue: queue)
@@ -57,25 +64,33 @@ final class SerialPort {
         readSource?.cancel()
         readSource = nil
         fd = -1
-        buffer.removeAll()
+        queue.async { [weak self] in self?.buffer.removeAll() }
         onClose?()
     }
 
-    /// Ghi dữ liệu thô (dùng cho lệnh thời gian thực như "?" "!" "~" 0x18).
-    func write(_ data: Data) {
-        guard fd >= 0 else { return }
+    /// Ghi dữ liệu thô. Trả về false nếu không ghi được (cổng đã đóng, lỗi, hoặc máy không nhận dữ liệu quá ~0.5 s).
+    /// Trước đây chờ vô hạn khi bộ đệm đầy → app đứng hình; giờ có giới hạn thời gian.
+    @discardableResult
+    func write(_ data: Data) -> Bool {
+        let f = fd
+        guard f >= 0 else { return false }
+        var ok = true
         data.withUnsafeBytes { raw in
-            var off = 0
+            var off = 0, waited = 0
             while off < raw.count {
-                let n = Darwin.write(fd, raw.baseAddress!.advanced(by: off), raw.count - off)
-                if n > 0 { off += n }
-                else if errno == EAGAIN { usleep(500) }
-                else { break }
+                let n = Darwin.write(f, raw.baseAddress!.advanced(by: off), raw.count - off)
+                if n > 0 { off += n; waited = 0 }
+                else if n < 0 && (errno == EAGAIN || errno == EINTR) && waited < 1000 {
+                    usleep(500); waited += 1          // tối đa ~0.5 s
+                } else { ok = false; break }
             }
         }
+        if !ok { fail("Máy laser không nhận dữ liệu (cáp USB lỏng, mất nguồn hoặc bo mạch bị treo)") }
+        return ok
     }
 
-    func writeLine(_ line: String) {
+    @discardableResult
+    func writeLine(_ line: String) -> Bool {
         write(Data((line + "\n").utf8))
     }
 
@@ -84,7 +99,7 @@ final class SerialPort {
         let n = Darwin.read(fd, &tmp, tmp.count)
         if n <= 0 {
             if n == 0 || (errno != EAGAIN && errno != EINTR) {
-                DispatchQueue.main.async { [weak self] in self?.close() }
+                fail("Mất kết nối USB với máy laser")
             }
             return
         }
@@ -95,6 +110,23 @@ final class SerialPort {
             let line = String(decoding: lineData, as: UTF8.self)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if !line.isEmpty { onLine?(line) }
+        }
+        // rác không có xuống dòng (nhiễu): không để bộ đệm phình mãi
+        if buffer.count > 4096 { buffer.removeAll() }
+    }
+
+    /// Báo lỗi đúng MỘT lần rồi dừng nguồn đọc ngay.
+    /// Trước đây nguồn đọc vẫn chạy liên tục khi cổng lỗi, mỗi lần lại xếp thêm một việc cho luồng chính
+    /// → hàng triệu việc tồn đọng, bộ nhớ tăng vọt và app treo.
+    private func fail(_ message: String) {
+        queue.async { [weak self] in
+            guard let self, !self.failing else { return }
+            self.failing = true
+            self.readSource?.cancel()
+            DispatchQueue.main.async {
+                self.onFailure?(message)
+                self.close()
+            }
         }
     }
 

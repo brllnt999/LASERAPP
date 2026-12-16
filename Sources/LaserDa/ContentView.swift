@@ -405,42 +405,16 @@ struct BedPreview: View {
             let oy = size.height / 2 - (H - c.y) * k
 
             ZStack(alignment: .bottomTrailing) {
+                ZStack {
+                // bàn + thiết kế: chỉ vẽ lại khi thiết kế, khung nhìn hoặc gốc đổi
+                // (trước đây vẽ lại cả ảnh khắc và hàng nghìn điểm nét mỗi khi máy trả lời → app treo khi chạy job)
+                DesignCanvas(project: project, revision: project.revision, k: k, ox: ox, oy: oy,
+                             wx: grbl.wcoX, wy: grbl.wcoY)
+                    .equatable()
                 Canvas { ctx, _ in
                     func pt(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: ox + x * k, y: oy + (H - y) * k) }
-                    // bàn vẽ theo toạ độ máy; thiết kế & đầu laser ở toạ độ làm việc → cộng WCO
                     let wx = grbl.wcoX, wy = grbl.wcoY
                     func wpt(_ x: Double, _ y: Double) -> CGPoint { pt(x + wx, y + wy) }
-
-                    // bàn & lưới: 50 mm, khi phóng to thêm lưới 10 mm và 1 mm
-                    let bed = CGRect(x: ox, y: oy, width: W * k, height: H * k)
-                    ctx.fill(Path(bed), with: .color(Color(white: 0.97)))
-                    for (step, shade, minPx) in [(1.0, 0.93, 6.0), (10.0, 0.89, 6.0), (50.0, 0.83, 0.0)] where step * k >= minPx {
-                        var grid = Path()
-                        for x in stride(from: 0.0, through: W, by: step) { grid.move(to: pt(x, 0)); grid.addLine(to: pt(x, H)) }
-                        for y in stride(from: 0.0, through: H, by: step) { grid.move(to: pt(0, y)); grid.addLine(to: pt(W, y)) }
-                        ctx.stroke(grid, with: .color(Color(white: shade)), lineWidth: 0.5)
-                    }
-                    ctx.stroke(Path(bed), with: .color(.gray), lineWidth: 1)
-
-                    let b = project.builder
-                    for L in project.layers.sorted(by: { $0.order < $1.order }) {
-                        if let R = L.raster {
-                            let p0 = b.m(CGPoint(x: R.rect.minX, y: R.rect.maxY))
-                            let r = CGRect(origin: wpt(p0.x, p0.y + R.rect.height), size: CGSize(width: R.rect.width * k, height: R.rect.height * k))
-                            ctx.opacity = L.enabled ? 0.85 : 0.2
-                            ctx.draw(Image(decorative: R.image, scale: 1), in: r)
-                            ctx.opacity = 1
-                        }
-                        if !L.polylines.isEmpty {
-                            var p = Path()
-                            for poly in L.polylines where !poly.isEmpty {
-                                let q = poly.map(b.m)
-                                p.move(to: wpt(q[0].x, q[0].y))
-                                for v in q.dropFirst() { p.addLine(to: wpt(v.x, v.y)) }
-                            }
-                            ctx.stroke(p, with: .color(Color(hex: L.color).opacity(L.enabled ? 1 : 0.25)), lineWidth: L.enabled ? 1 : 0.6)
-                        }
-                    }
                     // đầu laser
                     let head = wpt(grbl.posX, grbl.posY)
                     ctx.stroke(Path(ellipseIn: CGRect(x: head.x - 5, y: head.y - 5, width: 10, height: 10)), with: .color(.orange), lineWidth: 2)
@@ -451,6 +425,7 @@ struct BedPreview: View {
                     cross.move(to: CGPoint(x: o.x, y: o.y - 6)); cross.addLine(to: CGPoint(x: o.x, y: o.y + 6))
                     ctx.stroke(cross, with: .color(.blue), lineWidth: 1.5)
                     ctx.draw(Text("X0 Y0").font(.caption2).foregroundColor(.blue), at: CGPoint(x: o.x + 18, y: o.y - 8))
+                }
                 }
                 .contentShape(Rectangle())
                 // kéo chuột để di chuyển khung nhìn
@@ -494,6 +469,57 @@ struct BedPreview: View {
             .clipped()
         }
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+}
+
+/// Bàn làm việc + thiết kế. So sánh bằng `revision` và khung nhìn để SwiftUI bỏ qua việc vẽ lại khi không có gì đổi.
+struct DesignCanvas: View, Equatable {
+    let project: ProjectModel
+    let revision: Int
+    let k, ox, oy, wx, wy: Double
+
+    static func == (a: DesignCanvas, b: DesignCanvas) -> Bool {
+        a.revision == b.revision && a.k == b.k && a.ox == b.ox && a.oy == b.oy && a.wx == b.wx && a.wy == b.wy
+    }
+
+    var body: some View {
+        Canvas { ctx, _ in
+            let W = project.bedW, H = project.bedH
+            func pt(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: ox + x * k, y: oy + (H - y) * k) }
+            // bàn vẽ theo toạ độ máy; thiết kế ở toạ độ làm việc → cộng WCO
+            func wpt(_ x: Double, _ y: Double) -> CGPoint { pt(x + wx, y + wy) }
+
+            // bàn & lưới: 50 mm, khi phóng to thêm lưới 10 mm và 1 mm
+            let bed = CGRect(x: ox, y: oy, width: W * k, height: H * k)
+            ctx.fill(Path(bed), with: .color(Color(white: 0.97)))
+            for (step, shade, minPx) in [(1.0, 0.93, 6.0), (10.0, 0.89, 6.0), (50.0, 0.83, 0.0)] where step * k >= minPx {
+                var grid = Path()
+                for x in stride(from: 0.0, through: W, by: step) { grid.move(to: pt(x, 0)); grid.addLine(to: pt(x, H)) }
+                for y in stride(from: 0.0, through: H, by: step) { grid.move(to: pt(0, y)); grid.addLine(to: pt(W, y)) }
+                ctx.stroke(grid, with: .color(Color(white: shade)), lineWidth: 0.5)
+            }
+            ctx.stroke(Path(bed), with: .color(.gray), lineWidth: 1)
+
+            let b = project.builder
+            for L in project.layers.sorted(by: { $0.order < $1.order }) {
+                if let R = L.raster {
+                    let p0 = b.m(CGPoint(x: R.rect.minX, y: R.rect.maxY))
+                    let r = CGRect(origin: wpt(p0.x, p0.y + R.rect.height), size: CGSize(width: R.rect.width * k, height: R.rect.height * k))
+                    ctx.opacity = L.enabled ? 0.85 : 0.2
+                    ctx.draw(Image(decorative: R.image, scale: 1), in: r)
+                    ctx.opacity = 1
+                }
+                if !L.polylines.isEmpty {
+                    var p = Path()
+                    for poly in L.polylines where !poly.isEmpty {
+                        let q = poly.map(b.m)
+                        p.move(to: wpt(q[0].x, q[0].y))
+                        for v in q.dropFirst() { p.addLine(to: wpt(v.x, v.y)) }
+                    }
+                    ctx.stroke(p, with: .color(Color(hex: L.color).opacity(L.enabled ? 1 : 0.25)), lineWidth: L.enabled ? 1 : 0.6)
+                }
+            }
+        }
     }
 }
 
@@ -545,6 +571,8 @@ struct LayerRow: View {
     @Binding var layer: LaserLayer
     @EnvironmentObject var project: ProjectModel
 
+    private var gray: Bool { layer.kind == .image && layer.dither == .grayscale }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
@@ -562,9 +590,18 @@ struct LayerRow: View {
                     .help("Sửa lớp")
             }
             HStack {
-                Text("Công suất").frame(width: 70, alignment: .leading)
+                Text(gray ? "CS đậm" : "Công suất").frame(width: 70, alignment: .leading)
+                    .help(gray ? "Công suất ở chỗ đen nhất của ảnh" : "Công suất laser")
                 Slider(value: $layer.power, in: 0...100, step: 1)
                 Text("\(Int(layer.power))%").monospacedDigit().frame(width: 40, alignment: .trailing)
+            }
+            if gray {
+                HStack {
+                    Text("CS nhạt").frame(width: 70, alignment: .leading)
+                        .help("Công suất ở chỗ nhạt nhất (gần trắng thì không đốt)")
+                    Slider(value: $layer.minPower, in: 0...max(1, layer.power), step: 1)
+                    Text("\(Int(layer.minPower))%").monospacedDigit().frame(width: 40, alignment: .trailing)
+                }
             }
             HStack {
                 Text("Tốc độ").frame(width: 70, alignment: .leading)
@@ -583,6 +620,10 @@ struct LayerRow: View {
                     TextField("dpi", value: $layer.dpi, format: .number).frame(width: 55)
                     Text("dpi").font(.caption)
                 }
+                Text(gray
+                     ? "Thang xám: công suất đổi theo độ đậm nhạt của ảnh. Da: thử 127–170 dpi, CS nhạt 5–10 %, CS đậm 25–35 %."
+                     : "Dither: mọi chấm cùng công suất, đậm nhạt nhờ chấm dày/thưa. Da: thử 127–170 dpi, 25–35 %. Công suất cao làm chấm loang thành mảng đều màu.")
+                    .font(.caption2).foregroundStyle(.secondary)
             }
             HStack {
                 Text("Thứ tự").font(.caption)

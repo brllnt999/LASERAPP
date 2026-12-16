@@ -45,6 +45,8 @@ final class ProjectModel: ObservableObject {
         var offsetX, offsetY: Double
     }
 
+    /// Tăng mỗi khi lớp / file / lề thay đổi – để hình xem trước chỉ vẽ lại khi cần.
+    @Published private(set) var revision = 0
     @Published private(set) var canUndo = false
     @Published private(set) var canRedo = false
     private var undoStack: [Snapshot] = []
@@ -66,12 +68,13 @@ final class ProjectModel: ObservableObject {
               a.offsetX == b.offsetX, a.offsetY == b.offsetY, a.layers.count == b.layers.count else { return false }
         return zip(a.layers, b.layers).allSatisfy { x, y in
             x.id == y.id && x.name == y.name && x.enabled == y.enabled && x.power == y.power && x.speed == y.speed &&
-            x.passes == y.passes && x.dpi == y.dpi && x.dither == y.dither && x.order == y.order && x.airAssist == y.airAssist
+            x.passes == y.passes && x.minPower == y.minPower && x.dpi == y.dpi && x.dither == y.dither && x.order == y.order && x.airAssist == y.airAssist
         }
     }
 
     /// Gom các thay đổi liên tiếp (kéo thanh trượt, gõ chữ…) thành một bước hoàn tác.
     private func noteChange() {
+        revision &+= 1
         guard !restoring, let base = committed else { return }
         hasPending = !same(snapshot(), base)
         updateHistoryFlags()
@@ -169,7 +172,7 @@ final class ProjectModel: ObservableObject {
         if L.kind == .image {
             let p = currentPreset
             L.power = p?.imagePower ?? 30; L.speed = p?.imageSpeed ?? 3500; L.dpi = p?.imageDPI ?? 254
-            L.passes = 1; L.dither = .jarvis
+            L.passes = 1; L.dither = .jarvis; L.minPower = 5
         } else {
             let d = LaserLayer.defaults(for: L.color)
             L.power = d.power; L.speed = d.speed; L.passes = d.passes

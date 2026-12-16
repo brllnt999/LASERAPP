@@ -48,22 +48,41 @@ final class GrblController: ObservableObject {
     }
 
     private let port = SerialPort()
-    private var lastSentLine = ""
+    /// Gửi G-code liên tục trên hàng đợi riêng (xem LineStreamer).
+    private let streamer: LineStreamer
     private var resetAfterHold = false           // DỪNG: chờ máy hãm hẳn rồi mới reset để không mất vị trí
     private var g54Checked = false
     private var statusTimer: Timer?
-    private var queue: [String] = []             // G-code chờ gửi
     private var jobTotal = 0
-    private var waitingOk = false
-    private var pendingCommands: [String] = []   // lệnh lẻ (jog, frame…) khi không chạy job
     private var wco: [Double] = [0, 0, 0]
+    /// Báo macOS: đang điều khiển máy (không cho App Nap làm chậm app) / đang chạy job (không cho Mac ngủ).
+    private var connectionActivity: NSObjectProtocol?
+    private var jobActivity: NSObjectProtocol?
 
     init() {
+        let st = LineStreamer(port: port)
+        streamer = st
+        // "ok"/"error" được xử lý ngay trên hàng đợi cổng serial; chỉ các dòng khác mới chuyển về luồng chính.
         port.onLine = { [weak self] line in
+            if st.consume(line) { return }
             Task { @MainActor in self?.handle(line) }
+        }
+        st.onError = { [weak self] resp, cmd in
+            Task { @MainActor in self?.reportError(resp, command: cmd) }
+        }
+        st.onJobFinished = { [weak self] in
+            Task { @MainActor in self?.jobFinished() }
         }
         port.onClose = { [weak self] in
             Task { @MainActor in self?.didClose() }
+        }
+        port.onFailure = { [weak self] msg in
+            Task { @MainActor in
+                guard let self else { return }
+                if self.jobRunning { self.append("✕ Job bị dừng giữa chừng.") }
+                self.lastError = msg
+                self.append("✕ \(msg)")
+            }
         }
         if let first = ports.first { selectedPort = first }
     }
@@ -83,12 +102,16 @@ final class GrblController: ObservableObject {
             try port.open(path: selectedPort)
             state = .unknown
             append("» Đã mở \(selectedPort)")
-            waitingOk = false
+            streamer.machineWasReset()
+            connectionActivity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+                reason: "Đang kết nối máy laser")
             // đánh thức GRBL
             port.write(Data([0x0D, 0x0A, 0x0D, 0x0A]))
             statusTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-                Task { @MainActor in self?.port.write(Data("?".utf8)) }
+                Task { @MainActor in self?.statusTick() }
             }
+            statusTimer?.tolerance = 0.02
             // nếu bo không tự khởi động lại khi mở cổng (không có dòng "Grbl …") thì vẫn kiểm tra gốc G54
             g54Checked = false
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
@@ -118,9 +141,42 @@ final class GrblController: ObservableObject {
         statusTimer?.invalidate(); statusTimer = nil
         state = .disconnected
         jobRunning = false; jobPaused = false
-        queue.removeAll(); pendingCommands.removeAll(); waitingOk = false
+        streamer.clearQueued(); streamer.machineWasReset()
         pointerWasTurnedOff()
+        endJobActivity()
+        if let a = connectionActivity { ProcessInfo.processInfo.endActivity(a); connectionActivity = nil }
         append("» Đã ngắt kết nối")
+    }
+
+    /// 4 lần/giây: hỏi trạng thái máy, cập nhật thanh tiến độ (không cập nhật theo từng dòng để giao diện không phải vẽ lại liên tục).
+    private func statusTick() {
+        port.write(Data("?".utf8))
+        if jobRunning, jobTotal > 0 {
+            let p = streamer.progress()
+            let v = Double(p.acked) / Double(max(1, p.total))
+            if abs(v - progress) > 0.001 { progress = v }
+        }
+    }
+
+    private func endJobActivity() {
+        if let a = jobActivity { ProcessInfo.processInfo.endActivity(a); jobActivity = nil }
+    }
+
+    /// GRBL đã nhận hết các dòng của job (máy có thể còn chạy nốt vài đoạn trong bộ đệm).
+    private func jobFinished() {
+        guard jobRunning else { return }
+        jobRunning = false; jobPaused = false; progress = 1
+        endJobActivity()
+        append("✓ Hoàn tất job")
+    }
+
+    private func reportError(_ resp: String, command: String) {
+        append("✕ \(resp)  (lệnh: \(command))")
+        let cmd = command.uppercased()
+        if cmd.contains("M7") || cmd.contains("M8") || cmd.contains("M9") {
+            airError = "Bo mạch không nhận lệnh khí thổi \(command) (\(resp)). Thử đổi M7/M8, hoặc bo không có cổng Air Assist."
+            append("✕ \(airError!)")
+        }
     }
 
     // MARK: Lệnh
@@ -128,8 +184,8 @@ final class GrblController: ObservableObject {
     /// Gửi một lệnh lẻ (chờ "ok" trước khi gửi lệnh kế).
     func send(_ cmd: String) {
         guard isConnected else { return }
-        pendingCommands.append(cmd)
-        pump()
+        streamer.enqueue(cmd)
+        if !jobRunning { append("→ \(cmd)") }
     }
 
     func unlock() { send("$X") }
@@ -224,13 +280,19 @@ final class GrblController: ObservableObject {
     func startJob(_ gcode: [String]) {
         guard isConnected, !jobRunning else { return }
         if pointerOn { send("M5 S0"); pointerWasTurnedOff() }
-        queue = gcode.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty && !$0.hasPrefix(";") }
-        jobTotal = queue.count
+        let lines = gcode.map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix(";") }
+        jobTotal = lines.count
         progress = 0
         jobRunning = true
         jobPaused = false
+        // không cho Mac ngủ và không cho macOS làm chậm app khi đang chạy job
+        endJobActivity()
+        jobActivity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiated, .idleSystemSleepDisabled, .latencyCritical],
+            reason: "Đang chạy job laser")
         append("» Bắt đầu job: \(jobTotal) dòng")
-        pump()
+        streamer.startJob(lines)
     }
 
     func pauseJob() {
@@ -248,7 +310,7 @@ final class GrblController: ObservableObject {
     /// Vì vậy khi đang chạy: hãm (!) trước – ở chế độ laser M4 công suất về 0 khi dừng – rồi reset khi đã đứng yên.
     func stopJob(immediate: Bool = false) {
         guard isConnected else { return }
-        queue.removeAll(); pendingCommands.removeAll()
+        streamer.clearQueued()
         if pointerOn && !(state == .run || state == .hold || state == .jog) {
             port.writeLine("M5 S0")                 // laser nhẹ đang bật lúc đứng yên → tắt ngay
         }
@@ -264,69 +326,44 @@ final class GrblController: ObservableObject {
                 Task { @MainActor in
                     guard let self, self.resetAfterHold else { return }
                     self.resetAfterHold = false
-                    self.port.write(Data([0x18]))
+                    self.streamer.softReset()
                 }
             }
         } else {
-            port.write(Data([0x18]))
+            streamer.softReset()
         }
-        waitingOk = false
         if jobRunning { append("■ Đã dừng job") }
         jobRunning = false; jobPaused = false
-    }
-
-    private func pump() {
-        guard isConnected, !waitingOk else { return }
-        var next: String?
-        if !pendingCommands.isEmpty { next = pendingCommands.removeFirst() }
-        else if jobRunning, !queue.isEmpty { next = queue.removeFirst() }
-        guard let line = next else {
-            if jobRunning && queue.isEmpty {
-                jobRunning = false; progress = 1
-                append("✓ Hoàn tất job")
-            }
-            return
-        }
-        waitingOk = true
-        lastSentLine = line
-        port.writeLine(line)
-        if !jobRunning || jobTotal < 400 { append("→ \(line)") }
-        if jobRunning, jobTotal > 0 { progress = Double(jobTotal - queue.count) / Double(jobTotal) }
+        endJobActivity()
     }
 
     // MARK: Phản hồi
 
     private func handle(_ line: String) {
         if line.hasPrefix("<") { parseStatus(line); return }
-        if line == "ok" {
-            waitingOk = false
-            pump()
-            return
-        }
-        if line.hasPrefix("error") {
-            append("✕ \(line)  (lệnh: \(lastSentLine))")
-            let cmd = lastSentLine.uppercased()
-            if cmd.contains("M7") || cmd.contains("M8") || cmd.contains("M9") {
-                airError = "Bo mạch không nhận lệnh khí thổi \(lastSentLine) (\(line)). Thử đổi M7/M8, hoặc bo không có cổng Air Assist."
-                append("✕ \(airError!)")
-            }
-            waitingOk = false
-            pump()
-            return
-        }
+        if line == "ok" || line.hasPrefix("error") { return }      // đã xử lý trong LineStreamer
         if line.hasPrefix("ALARM") {
             append("⚠︎ \(line) – bấm Mở khoá ($X)")
             state = .alarm
             pointerWasTurnedOff()
-            queue.removeAll(); jobRunning = false; waitingOk = false
+            streamer.clearQueued()
+            if jobRunning { append("■ Job dừng do máy báo lỗi") }
+            jobRunning = false; jobPaused = false
+            endJobActivity()
             return
         }
         if line.hasPrefix("Grbl") {
             append("» \(line)")
-            waitingOk = false
+            // máy tự khởi động lại giữa job (mất nguồn, nhiễu…): KHÔNG gửi tiếp phần còn lại
+            if jobRunning {
+                streamer.clearQueued()
+                jobRunning = false; jobPaused = false
+                endJobActivity()
+                append("⚠︎ Máy laser tự khởi động lại giữa job – đã dừng job. Kiểm tra nguồn / cáp USB rồi chạy lại.")
+            }
+            streamer.machineWasReset()
             airFlood = false; airMist = false      // reset → GRBL tắt khí thổi
             pointerWasTurnedOff()                   // reset → GRBL tắt laser
-            pump()
             checkStoredOrigin()
             return
         }
@@ -361,7 +398,7 @@ final class GrblController: ObservableObject {
             // DỪNG đã hãm xong (Hold:0) → reset an toàn, không mất vị trí
             if resetAfterHold && st == "Hold:0" {
                 resetAfterHold = false
-                port.write(Data([0x18]))
+                streamer.softReset()
             }
         }
         // Trường A: chỉ có khi có phụ kiện đang bật; Ov: gửi định kỳ cùng A: → có Ov mà không có A = tắt hết

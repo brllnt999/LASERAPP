@@ -4,6 +4,7 @@ import CoreGraphics
 enum LayerKind: String, Codable { case line = "Nét (Line)", image = "Khắc ảnh (Image)" }
 enum DitherMode: String, Codable, CaseIterable, Identifiable {
     case floyd = "Floyd–Steinberg", jarvis = "Jarvis", threshold = "Ngưỡng (đen/trắng)"
+    case grayscale = "Thang xám (đổi công suất)"
     var id: String { rawValue }
 }
 
@@ -14,7 +15,8 @@ struct LaserLayer: Identifiable {
     var color: String
     var kind: LayerKind
     var enabled = true
-    var power: Double          // %
+    var power: Double          // % (thang xám: công suất ở chỗ đen nhất)
+    var minPower: Double = 5   // % – chỉ dùng cho thang xám: công suất ở chỗ nhạt nhất
     var speed: Double          // mm/phút
     var passes: Int
     var polylines: [[CGPoint]] = []     // mm, toạ độ tài liệu (Y xuống)
@@ -119,10 +121,14 @@ struct GCodeBuilder {
 
     // MARK: Vector
 
+    /// Sai lệch tối đa khi gộp các đoạn gần thẳng hàng (mm) – nhỏ hơn cỡ chấm laser (~0.08 mm).
+    var simplifyTolerance: Double = 0.02
+
     private func vector(_ L: LaserLayer) -> [String] {
         var out: [String] = []
         // cắt hình bên trong trước, viền ngoài sau (theo diện tích khung bao tăng dần)
         let polys = L.polylines.filter { $0.count >= 2 }.sorted { area($0) < area($1) }
+            .map { Self.simplify($0, tolerance: simplifyTolerance) }
         let sv = s(L.power)
         out.append("M4 S0")
         for _ in 0..<max(1, L.passes) {
@@ -144,6 +150,29 @@ struct GCodeBuilder {
         return out
     }
 
+    /// Gộp các đoạn ngắn gần thẳng hàng (Douglas–Peucker): giữ hình dạng trong sai số `tolerance`,
+    /// bỏ các điểm thừa do SVG chia đường cong quá mịn → ít dòng G-code hơn, máy chạy mượt hơn.
+    static func simplify(_ pts: [CGPoint], tolerance: Double) -> [CGPoint] {
+        guard pts.count > 2, tolerance > 0 else { return pts }
+        var keep = [Bool](repeating: false, count: pts.count)
+        keep[0] = true; keep[pts.count - 1] = true
+        var stack = [(0, pts.count - 1)]
+        while let (a, b) = stack.popLast() {
+            guard b > a + 1 else { continue }
+            let p = pts[a], q = pts[b]
+            let dx = q.x - p.x, dy = q.y - p.y
+            let len = hypot(dx, dy)
+            var maxD = -1.0, idx = a
+            for i in (a + 1)..<b {
+                let r = pts[i]
+                let d = len < 1e-9 ? hypot(r.x - p.x, r.y - p.y) : abs(dy * r.x - dx * r.y + q.x * p.y - q.y * p.x) / len
+                if d > maxD { maxD = d; idx = i }
+            }
+            if maxD > tolerance { keep[idx] = true; stack.append((a, idx)); stack.append((idx, b)) }
+        }
+        return pts.indices.filter { keep[$0] }.map { pts[$0] }
+    }
+
     private func area(_ p: [CGPoint]) -> Double {
         let xs = p.map(\.x), ys = p.map(\.y)
         return (xs.max()! - xs.min()!) * (ys.max()! - ys.min()!)
@@ -152,34 +181,46 @@ struct GCodeBuilder {
     // MARK: Ảnh
 
     private func raster(_ L: LaserLayer) -> [String] {
-        guard let R = L.raster, let bits = Self.dither(R.image, rect: R.rect, dpi: L.dpi, mode: L.dither) else { return [] }
-        let (w, h, burn) = bits
+        guard let R = L.raster, let lv = Self.dither(R.image, rect: R.rect, dpi: L.dpi, mode: L.dither) else { return [] }
+        let (w, h, level) = lv
         let step = 25.4 / L.dpi
-        let sv = s(L.power)
+        let sHi = s(L.power)
+        let sLo = min(sHi, s(L.minPower))
+        let quant = max(1, Int(sMax / 100))           // thang xám: làm tròn công suất theo 1 % để gộp các điểm gần giống nhau
+        // mức đốt 0…255 của điểm ảnh → giá trị S (0 = không đốt)
+        func sValue(_ v: UInt8) -> Int {
+            guard v > 0 else { return 0 }
+            if L.dither != .grayscale { return sHi }
+            let raw = Double(sLo) + Double(sHi - sLo) * Double(v) / 255
+            return max(quant, Int((raw / Double(quant)).rounded()) * quant)
+        }
         var out = ["M4 S0", "G1 F\(Int(L.speed))"]
         var dir = true
         for _ in 0..<max(1, L.passes) {
             for r in 0..<h {
-                // tìm các đoạn cần đốt trong hàng
-                var runs: [(Int, Int)] = []
+                // các đoạn liên tiếp cùng công suất trong hàng: (bắt đầu, kết thúc, S)
+                var runs: [(Int, Int, Int)] = []
                 var c = 0
                 while c < w {
-                    if burn[r * w + c] {
+                    let sv = sValue(level[r * w + c])
+                    if sv > 0 {
                         let s0 = c
-                        while c < w && burn[r * w + c] { c += 1 }
-                        runs.append((s0, c))
+                        while c < w && sValue(level[r * w + c]) == sv { c += 1 }
+                        runs.append((s0, c, sv))
                     } else { c += 1 }
                 }
                 if runs.isEmpty { continue }
                 let yDoc = R.rect.minY + (Double(r) + 0.5) * step
                 let y = docHeight - yDoc + offsetY
                 let x0 = R.rect.minX + offsetX
-                if !dir { runs = runs.reversed().map { ($0.1, $0.0) } }
+                if !dir { runs = runs.reversed().map { ($0.1, $0.0, $0.2) } }
                 let startX = x0 + Double(runs[0].0) * step + (dir ? -overscan : overscan)
                 out.append("G0 X\(f(startX)) Y\(f(y))")
-                for (a, b) in runs {
-                    out.append("G1 X\(f(x0 + Double(a) * step)) S0")
+                var lastEnd: Int? = nil
+                for (a, b, sv) in runs {
+                    if a != lastEnd { out.append("G1 X\(f(x0 + Double(a) * step)) S0") }
                     out.append("G1 X\(f(x0 + Double(b) * step)) S\(sv)")
+                    lastEnd = b
                 }
                 let endX = x0 + Double(runs.last!.1) * step + (dir ? overscan : -overscan)
                 out.append("G1 X\(f(endX)) S0")
@@ -190,8 +231,9 @@ struct GCodeBuilder {
         return out
     }
 
-    /// Ảnh → lưới điểm đốt (true = đốt) theo dpi khắc.
-    static func dither(_ img: CGImage, rect: CGRect, dpi: Double, mode: DitherMode) -> (Int, Int, [Bool])? {
+    /// Ảnh → lưới mức đốt theo dpi khắc: 0 = không đốt, 255 = đốt mạnh nhất.
+    /// Dither (Jarvis, Floyd, ngưỡng): chỉ có 0 hoặc 255. Thang xám: 0…255 theo độ đậm của ảnh.
+    static func dither(_ img: CGImage, rect: CGRect, dpi: Double, mode: DitherMode) -> (Int, Int, [UInt8])? {
         let w = max(1, Int((rect.width / 25.4 * dpi).rounded()))
         let h = max(1, Int((rect.height / 25.4 * dpi).rounded()))
         guard w * h < 40_000_000,
@@ -204,9 +246,17 @@ struct GCodeBuilder {
         ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
         guard let data = ctx.data else { return nil }
         let px = data.bindMemory(to: UInt8.self, capacity: w * h)
+        if mode == .grayscale {
+            var out = [UInt8](repeating: 0, count: w * h)
+            for i in 0..<(w * h) {
+                let burn = 255 - Int(px[i])
+                out[i] = burn < 8 ? 0 : UInt8(burn)      // gần trắng thì bỏ qua
+            }
+            return (w, h, out)
+        }
         var g = [Float](repeating: 0, count: w * h)
         for i in 0..<(w * h) { g[i] = Float(px[i]) }
-        var out = [Bool](repeating: false, count: w * h)
+        var out = [UInt8](repeating: 0, count: w * h)
 
         let jarvisKernel: [(Int, Int, Float)] = [(1,0,7),(2,0,5),(-2,1,3),(-1,1,5),(0,1,7),(1,1,5),(2,1,3),
                                                  (-2,2,1),(-1,2,3),(0,2,5),(1,2,3),(2,2,1)]
@@ -219,10 +269,10 @@ struct GCodeBuilder {
                 let i = y * w + x
                 let old = g[i]
                 let new: Float = old < 128 ? 0 : 255
-                out[i] = new == 0
+                out[i] = new == 0 ? 255 : 0
                 let e = old - new
                 switch mode {
-                case .threshold: break
+                case .threshold, .grayscale: break
                 case .floyd:
                     spread(x + 1, y, e * 7 / 16); spread(x - 1, y + 1, e * 3 / 16)
                     spread(x, y + 1, e * 5 / 16); spread(x + 1, y + 1, e * 1 / 16)
