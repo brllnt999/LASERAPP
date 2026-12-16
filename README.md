@@ -60,6 +60,12 @@ Có thể **xuất G-code** (nút ⇪) để chạy bằng phần mềm khác.
 - **Lưu thành preset…** lưu thông số các lớp đang chỉnh.
 - File lưu tại `~/Library/Application Support/LaserDa/presets.json` (giữ tên thư mục cũ LaserDa để không mất preset).
 
+## 5b. Khắc ảnh thang xám
+Ở lớp ảnh, chọn Dither **Thang xám (đổi công suất)**: công suất đổi theo độ đậm nhạt của ảnh (mịn tới 0.2 %).
+- **Bảng 5 mức**: công suất (%) cho Rất nhạt / Nhạt / Giữa / Đậm / Đen; giữa các mức nội suy thẳng. Da không sẫm màu đều theo công suất, nên chỉnh bảng này để tông ảnh ra đúng.
+- **Chạy dải thử 10 mức xám…**: khắc 10 ô 8 × 8 mm từ nhạt tới đen tại gốc + lề, bằng thông số của lớp. So từng ô với ảnh: mức nào quá nhạt thì tăng, các ô dính màu nhau thì giãn khoảng cách giữa các mức.
+- Da: thử 127–170 dpi, khoảng 5–35 %.
+
 ## 6. Bảng thử vật liệu
 Cột bên trái → **Tạo bảng thử công suất / tốc độ…**: chọn khắc hoặc cắt, khoảng công suất, khoảng tốc độ, số hàng/cột.
 App chạy lưới ô vuông tại vị trí *Vị trí thiết kế trên bàn*. Cột trái → phải = công suất tăng; hàng dưới → trên = tốc độ tăng;

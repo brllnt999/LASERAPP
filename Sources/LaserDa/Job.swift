@@ -17,6 +17,24 @@ struct LaserLayer: Identifiable {
     var enabled = true
     var power: Double          // % (thang xám: công suất ở chỗ đen nhất)
     var minPower: Double = 5   // % – chỉ dùng cho thang xám: công suất ở chỗ nhạt nhất
+    /// Thang xám: công suất (%) ở 5 mức độ đậm của ảnh – rất nhạt, nhạt, giữa, đậm, đen.
+    /// Giữa các mức nội suy thẳng. Chỉnh theo dải thử trên vật liệu thật để tông ảnh ra đúng.
+    var grayCurve: [Double] = [5, 11, 17, 24, 30]
+
+    static let grayCurveLabels = ["Rất nhạt", "Nhạt", "Giữa", "Đậm", "Đen"]
+
+    /// Công suất (%) cho mức đậm t (0 = gần trắng, 1 = đen) theo bảng 5 mức.
+    func grayPower(_ t: Double) -> Double {
+        let c = grayCurve.count >= 2 ? grayCurve : [minPower, power]
+        let x = max(0, min(1, t)) * Double(c.count - 1)
+        let i = min(c.count - 2, Int(x))
+        return c[i] + (c[i + 1] - c[i]) * (x - Double(i))
+    }
+
+    /// Bảng 5 mức nối thẳng từ `lo` tới `hi`.
+    static func linearCurve(_ lo: Double, _ hi: Double) -> [Double] {
+        (0..<5).map { (lo + (hi - lo) * Double($0) / 4).rounded() }
+    }
     var speed: Double          // mm/phút
     var passes: Int
     var polylines: [[CGPoint]] = []     // mm, toạ độ tài liệu (Y xuống)
@@ -186,14 +204,18 @@ struct GCodeBuilder {
         let step = 25.4 / L.dpi
         let sHi = s(L.power)
         let sLo = min(sHi, s(L.minPower))
-        let quant = max(1, Int(sMax / 100))           // thang xám: làm tròn công suất theo 1 % để gộp các điểm gần giống nhau
-        // mức đốt 0…255 của điểm ảnh → giá trị S (0 = không đốt)
-        func sValue(_ v: UInt8) -> Int {
+        _ = sLo
+        // thang xám: làm tròn công suất theo 0.2 % – đủ mịn để giữ chi tiết, vẫn gộp được các điểm giống nhau
+        let quant = max(1, Int(sMax / 500))
+        // bảng tra sẵn 256 mức đậm → giá trị S (0 = không đốt)
+        let table: [Int] = (0...255).map { v in
             guard v > 0 else { return 0 }
             if L.dither != .grayscale { return sHi }
-            let raw = Double(sLo) + Double(sHi - sLo) * Double(v) / 255
+            let raw = L.grayPower(Double(v) / 255) / 100 * sMax
+            guard raw > 0 else { return 0 }
             return max(quant, Int((raw / Double(quant)).rounded()) * quant)
         }
+        func sValue(_ v: UInt8) -> Int { table[Int(v)] }
         var out = ["M4 S0", "G1 F\(Int(L.speed))"]
         var dir = true
         for _ in 0..<max(1, L.passes) {
@@ -282,6 +304,40 @@ struct GCodeBuilder {
             }
         }
         return (w, h, out)
+    }
+
+    // MARK: Dải thử thang xám
+
+    /// Dải 10 ô từ nhạt (10 %) tới đen (100 %), mỗi ô 8 × 8 mm, cách nhau 2 mm, đặt tại gốc + lề.
+    /// Khắc bằng đúng thông số của lớp ảnh → so với ảnh gốc để chỉnh bảng 5 mức.
+    func grayTestStrip(_ L: LaserLayer) -> [String] {
+        // vẽ đúng lưới điểm theo dpi của lớp → không bị làm mịn mép, mỗi ô đúng một mức công suất
+        let n = 10, cell = 8.0, gap = 2.0, pxPerMM = L.dpi / 25.4
+        let wMM0 = Double(n) * cell + Double(n - 1) * gap, hMM0 = cell
+        let w = Int((wMM0 * pxPerMM).rounded()), h = Int((hMM0 * pxPerMM).rounded())
+        let wMM = Double(w) / pxPerMM, hMM = Double(h) / pxPerMM
+        let margin = overscan + 1          // lùi vào để đường chạy đà không vượt ra ngoài gốc
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return [] }
+        ctx.setFillColor(gray: 1, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        for k in 0..<n {
+            let t = Double(k + 1) / Double(n)
+            ctx.setFillColor(gray: 1 - t, alpha: 1)
+            let x0 = (Double(k) * (cell + gap) * pxPerMM).rounded(), x1 = ((Double(k) * (cell + gap) + cell) * pxPerMM).rounded()
+            ctx.fill(CGRect(x: x0, y: 0, width: x1 - x0, height: Double(h)))
+        }
+        guard let img = ctx.makeImage() else { return [] }
+        var layer = L
+        layer.dither = .grayscale
+        layer.raster = RasterItem(image: img, rect: CGRect(x: margin, y: 0, width: wMM, height: hMM))
+        var b = self
+        b.docHeight = hMM + margin         // ô nằm từ Y = lề + 3 mm trở lên
+        var g = ["; LASERAPP – dải thử thang xám 10 mức: " + layer.grayCurve.map { String(format: "%g", $0) }.joined(separator: "/") + " %",
+                 "G21", "G90", "M5 S0", "M9"]
+        g += b.raster(layer)
+        g += ["M5 S0", "G0 X\(f(offsetX)) Y\(f(offsetY))"]
+        return g
     }
 
     // MARK: Bảng thử vật liệu

@@ -68,7 +68,7 @@ final class ProjectModel: ObservableObject {
               a.offsetX == b.offsetX, a.offsetY == b.offsetY, a.layers.count == b.layers.count else { return false }
         return zip(a.layers, b.layers).allSatisfy { x, y in
             x.id == y.id && x.name == y.name && x.enabled == y.enabled && x.power == y.power && x.speed == y.speed &&
-            x.passes == y.passes && x.minPower == y.minPower && x.dpi == y.dpi && x.dither == y.dither && x.order == y.order && x.airAssist == y.airAssist
+            x.passes == y.passes && x.minPower == y.minPower && x.grayCurve == y.grayCurve && x.dpi == y.dpi && x.dither == y.dither && x.order == y.order && x.airAssist == y.airAssist
         }
     }
 
@@ -173,6 +173,7 @@ final class ProjectModel: ObservableObject {
             let p = currentPreset
             L.power = p?.imagePower ?? 30; L.speed = p?.imageSpeed ?? 3500; L.dpi = p?.imageDPI ?? 254
             L.passes = 1; L.dither = .jarvis; L.minPower = 5
+            L.grayCurve = LaserLayer.linearCurve(5, L.power)
         } else {
             let d = LaserLayer.defaults(for: L.color)
             L.power = d.power; L.speed = d.speed; L.passes = d.passes
@@ -253,6 +254,9 @@ final class ProjectModel: ObservableObject {
         for i in layers.indices {
             switch (layers[i].kind, layers[i].color.uppercased()) {
             case (.image, _):
+                // bảng thang xám co giãn theo công suất mới của preset (giữ hình dạng đường cong đã chỉnh)
+                let k = p.imagePower / max(1, layers[i].grayCurve.max() ?? layers[i].power)
+                layers[i].grayCurve = layers[i].grayCurve.map { min(100, ($0 * k).rounded()) }
                 layers[i].power = p.imagePower; layers[i].speed = p.imageSpeed; layers[i].dpi = p.imageDPI
             case (.line, "#FF0000"), (.line, "#E00000"):
                 layers[i].power = p.cutPower; layers[i].speed = p.cutSpeed; layers[i].passes = p.cutPasses
@@ -317,6 +321,14 @@ final class ProjectModel: ObservableObject {
     }
 
     // MARK: Job
+
+    /// G-code dải thử thang xám đang chờ xác nhận chạy.
+    @Published var pendingStrip: [String]?
+
+    func requestGrayStrip(_ id: UUID) {
+        guard let L = layers.first(where: { $0.id == id }), L.kind == .image else { return }
+        pendingStrip = builder.grayTestStrip(L)
+    }
 
     func gcode() -> [String] { builder.build(layers) }
 

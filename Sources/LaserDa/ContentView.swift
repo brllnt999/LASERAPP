@@ -33,6 +33,16 @@ struct ContentView: View {
         }
         .fileExporter(isPresented: $exporting, document: exportDoc,
                       contentType: .plainText, defaultFilename: "laserda.gcode") { _ in }
+        .alert("Chạy dải thử 10 mức xám?", isPresented: Binding(get: { project.pendingStrip != nil },
+                                                                 set: { if !$0 { project.pendingStrip = nil } })) {
+            Button("Huỷ", role: .cancel) { project.pendingStrip = nil }
+            Button("Chạy") {
+                if let g = project.pendingStrip { grbl.startJob(g) }
+                project.pendingStrip = nil
+            }
+        } message: {
+            Text("Dải 10 ô 8 × 8 mm (98 × 8 mm) từ nhạt tới đen, đặt tại gốc + lề, dùng thông số của lớp ảnh.\nĐeo kính bảo hộ, lấy nét trước. So từng ô với tông trong ảnh rồi chỉnh bảng 5 mức.")
+        }
         .alert("Bắt đầu chạy laser?", isPresented: $confirmStart) {
             Button("Huỷ", role: .cancel) { }
             Button("Bắt đầu") { grbl.startJob(project.gcode()) }
@@ -570,8 +580,25 @@ struct LayersPanel: View {
 struct LayerRow: View {
     @Binding var layer: LaserLayer
     @EnvironmentObject var project: ProjectModel
+    @EnvironmentObject var grbl: GrblController
 
     private var gray: Bool { layer.kind == .image && layer.dither == .grayscale }
+
+    private func setCurve(_ c: [Double]) {
+        layer.grayCurve = c
+        layer.power = c.max() ?? layer.power
+        layer.minPower = c.first ?? layer.minPower
+    }
+
+    private func curveBinding(_ i: Int) -> Binding<Double> {
+        Binding(get: { layer.grayCurve.indices.contains(i) ? layer.grayCurve[i] : 0 },
+                set: { v in
+                    var c = layer.grayCurve
+                    guard c.indices.contains(i) else { return }
+                    c[i] = min(100, max(0, v.rounded()))
+                    setCurve(c)
+                })
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -589,18 +616,30 @@ struct LayerRow: View {
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     .help("Sửa lớp")
             }
-            HStack {
-                Text(gray ? "CS đậm" : "Công suất").frame(width: 70, alignment: .leading)
-                    .help(gray ? "Công suất ở chỗ đen nhất của ảnh" : "Công suất laser")
-                Slider(value: $layer.power, in: 0...100, step: 1)
-                Text("\(Int(layer.power))%").monospacedDigit().frame(width: 40, alignment: .trailing)
-            }
             if gray {
+                Text("Công suất (%) theo độ đậm của ảnh").font(.caption)
+                HStack(spacing: 4) {
+                    ForEach(0..<5, id: \.self) { i in
+                        VStack(spacing: 1) {
+                            TextField("", value: curveBinding(i), format: .number)
+                                .multilineTextAlignment(.center).frame(width: 46)
+                            Text(LaserLayer.grayCurveLabels[i]).font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 HStack {
-                    Text("CS nhạt").frame(width: 70, alignment: .leading)
-                        .help("Công suất ở chỗ nhạt nhất (gần trắng thì không đốt)")
-                    Slider(value: $layer.minPower, in: 0...max(1, layer.power), step: 1)
-                    Text("\(Int(layer.minPower))%").monospacedDigit().frame(width: 40, alignment: .trailing)
+                    Button("Nối thẳng") { setCurve(LaserLayer.linearCurve(layer.grayCurve.first ?? 5, layer.grayCurve.last ?? layer.power)) }
+                        .help("Đặt 3 mức giữa nằm đều giữa Rất nhạt và Đen")
+                    Button("Chạy dải thử 10 mức xám…") { project.requestGrayStrip(layer.id) }
+                        .disabled(!grbl.canJog)
+                        .help("Khắc 10 ô từ nhạt tới đen để so với ảnh và chỉnh bảng công suất")
+                }
+                .controlSize(.small)
+            } else {
+                HStack {
+                    Text("Công suất").frame(width: 70, alignment: .leading)
+                    Slider(value: $layer.power, in: 0...100, step: 1)
+                    Text("\(Int(layer.power))%").monospacedDigit().frame(width: 40, alignment: .trailing)
                 }
             }
             HStack {
@@ -621,7 +660,7 @@ struct LayerRow: View {
                     Text("dpi").font(.caption)
                 }
                 Text(gray
-                     ? "Thang xám: công suất đổi theo độ đậm nhạt của ảnh. Da: thử 127–170 dpi, CS nhạt 5–10 %, CS đậm 25–35 %."
+                     ? "Thang xám: chạy dải thử, xem ô nào khớp tông Nhạt/Giữa/Đậm của ảnh rồi nhập công suất ô đó. Da: thử 127–170 dpi, 5–35 %."
                      : "Dither: mọi chấm cùng công suất, đậm nhạt nhờ chấm dày/thưa. Da: thử 127–170 dpi, 25–35 %. Công suất cao làm chấm loang thành mảng đều màu.")
                     .font(.caption2).foregroundStyle(.secondary)
             }
