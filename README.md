@@ -114,3 +114,7 @@ Luôn bật khí thổi khi cắt gỗ, để sẵn bình chữa cháy và khôn
 Mở sẵn một file khi chạy app: `open LASERAPP.app --args /đường/dẫn/file.svg`
 
 **Thước mm trên bàn cắt**: cạnh trên (X) và cạnh trái (Y) theo toạ độ máy, vạch tự dày/thưa theo mức phóng (tới 0.5 mm). Dải xanh = vùng thiết kế, vạch xanh = gốc X0 Y0, tam giác cam = đầu laser.
+
+**Đo khoảng cách**: bấm nút **Đo** dưới khung bàn rồi kéo chuột (hoặc giữ ⌥ rồi kéo bất cứ lúc nào). Hai đầu tự bắt dính vào điểm của thiết kế (đỉnh nét, góc ảnh, tâm lỗ may, gốc X0 Y0); giữ ⇧ để đo thẳng ngang / dọc / 45°. Hiện khoảng cách, ΔX, ΔY, góc.
+
+**Đục lỗ may**: lớp nét bật **Đục lỗ may** → laser cắt xuyên từng lỗ cách đều dọc đường thay cho đường liền. Chỉnh bước lỗ (có sẵn bước của bộ đục 2.7 / 3 / 3.38 / 3.85 / 4 mm), cỡ lỗ, kiểu tròn hoặc xiên 45°. Lỗ bắt đầu từ điểm cao nhất của đường và chia đều chu vi → mặt trước và mặt sau (đối xứng gương) trùng lỗ khi úp vào nhau. Nét màu tím `#FF00FF` trong SVG tự thành lớp "Đục lỗ may"; Áp dụng preset sẽ dùng thông số Cắt cho lớp này.

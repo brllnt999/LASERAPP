@@ -445,6 +445,10 @@ struct BedPreview: View {
     @LState private var center: CGPoint? = nil      // tâm khung nhìn (mm toạ độ máy); nil = giữa bàn
     @LState private var dragStart: CGPoint? = nil
     @LState private var pinchStart: Double? = nil
+    // Đo khoảng cách bằng chuột (toạ độ máy, mm)
+    @LState private var measureMode = false
+    @LState private var measure: (a: CGPoint, b: CGPoint)? = nil
+    @LState private var snapCache: [CGPoint] = []
 
     private let zMin = 0.5, zMax = 40.0
 
@@ -464,6 +468,22 @@ struct BedPreview: View {
             for poly in L.polylines { for v in poly { add(b.m(v)) } }
         }
         return r
+    }
+
+    /// Các điểm để bắt dính khi đo (toạ độ máy): đỉnh nét, góc ảnh, tâm lỗ may, gốc X0 Y0.
+    private func snapPoints() -> [CGPoint] {
+        let b = project.builder
+        var out: [CGPoint] = [CGPoint(x: grbl.wcoX, y: grbl.wcoY)]
+        func add(_ p: CGPoint) { let q = b.m(p); out.append(CGPoint(x: q.x + grbl.wcoX, y: q.y + grbl.wcoY)) }
+        for L in project.layers where L.enabled {
+            if let R = L.raster {
+                for p in [CGPoint(x: R.rect.minX, y: R.rect.minY), CGPoint(x: R.rect.maxX, y: R.rect.minY),
+                          CGPoint(x: R.rect.minX, y: R.rect.maxY), CGPoint(x: R.rect.maxX, y: R.rect.maxY)] { add(p) }
+            }
+            if L.kind == .line && L.stitch { for (c, _) in L.stitchHoles { add(c) } }
+            for poly in L.polylines { for v in GCodeBuilder.simplify(poly, tolerance: 0.05) { add(v) } }
+        }
+        return out
     }
 
     private func baseK(_ size: CGSize) -> Double {
@@ -520,16 +540,43 @@ struct BedPreview: View {
                              head: CGPoint(x: grbl.posX + grbl.wcoX, y: grbl.posY + grbl.wcoY),
                              origin: CGPoint(x: grbl.wcoX, y: grbl.wcoY), design: designBounds)
                     .allowsHitTesting(false)
+                if let m = measure {
+                    MeasureOverlay(a: CGPoint(x: ox + m.a.x * k, y: oy + (H - m.a.y) * k),
+                                   b: CGPoint(x: ox + m.b.x * k, y: oy + (H - m.b.y) * k), mmA: m.a, mmB: m.b)
+                        .allowsHitTesting(false)
+                }
                 }
                 .contentShape(Rectangle())
                 // kéo chuột để di chuyển khung nhìn
+                // kéo chuột để di chuyển khung nhìn; chế độ Đo (hoặc giữ ⌥) thì kéo để đo
                 .gesture(DragGesture(minimumDistance: 2)
                     .onChanged { v in
+                        let flags = NSEvent.modifierFlags
+                        if measureMode || flags.contains(.option) {
+                            if dragStart == nil { dragStart = c; snapCache = snapPoints() }
+                            func mm(_ p: CGPoint) -> CGPoint { CGPoint(x: (p.x - ox) / k, y: H - (p.y - oy) / k) }
+                            func snap(_ p: CGPoint) -> CGPoint {
+                                let tol = 8 / k
+                                var best = p, bd = tol
+                                for q in snapCache { let d = hypot(q.x - p.x, q.y - p.y); if d < bd { bd = d; best = q } }
+                                return best
+                            }
+                            let a = snap(mm(v.startLocation))
+                            var b = mm(v.location)
+                            if flags.contains(.shift) {
+                                // giữ ⇧: khoá theo góc 0° / 45° / 90°
+                                let ang = atan2(b.y - a.y, b.x - a.x), r = hypot(b.x - a.x, b.y - a.y)
+                                let q = (ang / (.pi / 4)).rounded() * (.pi / 4)
+                                b = CGPoint(x: a.x + r * cos(q), y: a.y + r * sin(q))
+                            } else { b = snap(b) }
+                            measure = (a, b)
+                            return
+                        }
                         let s = dragStart ?? c
                         if dragStart == nil { dragStart = c }
                         center = CGPoint(x: s.x - v.translation.width / k, y: s.y + v.translation.height / k)
                     }
-                    .onEnded { _ in dragStart = nil })
+                    .onEnded { _ in dragStart = nil; snapCache = [] })
                 // chụm 2 ngón trên trackpad để phóng to / thu nhỏ
                 .simultaneousGesture(MagnificationGesture()
                     .onChanged { m in
@@ -542,6 +589,16 @@ struct BedPreview: View {
 
                 // thanh phóng to / thu nhỏ
                 HStack(spacing: 6) {
+                    Toggle(isOn: Binding(get: { measureMode }, set: { measureMode = $0; if !$0 { measure = nil } })) {
+                        Label("Đo", systemImage: "ruler")
+                    }
+                    .toggleStyle(.button)
+                    .help("Đo khoảng cách: kéo chuột trên bàn (hoặc giữ ⌥ rồi kéo bất cứ lúc nào). Tự bắt dính vào điểm của thiết kế; giữ ⇧ để đo thẳng ngang / dọc / 45°")
+                    if measure != nil {
+                        Button { measure = nil } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.borderless).help("Xoá số đo")
+                    }
+                    Divider().frame(height: 16)
                     Button { setZoom(zoom / 1.5) } label: { Image(systemName: "minus.magnifyingglass") }
                         .help("Thu nhỏ (⌘ −)").keyboardShortcut("-", modifiers: .command)
                     Text("\(Int((zoom * 100).rounded())) %").monospacedDigit().frame(minWidth: 52)
@@ -563,6 +620,39 @@ struct BedPreview: View {
             .clipped()
         }
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+}
+
+/// Đường đo: 2 đầu, khoảng cách, ΔX, ΔY, góc.
+struct MeasureOverlay: View {
+    let a, b: CGPoint          // điểm trên màn hình
+    let mmA, mmB: CGPoint      // toạ độ máy (mm)
+
+    var body: some View {
+        Canvas { ctx, _ in
+            let col = Color.purple
+            var p = Path(); p.move(to: a); p.addLine(to: b)
+            ctx.stroke(p, with: .color(.white), lineWidth: 3)
+            ctx.stroke(p, with: .color(col), lineWidth: 1.5)
+            // đường gióng ΔX / ΔY
+            var g = Path(); g.move(to: a); g.addLine(to: CGPoint(x: b.x, y: a.y)); g.addLine(to: b)
+            ctx.stroke(g, with: .color(col.opacity(0.45)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            for q in [a, b] {
+                ctx.fill(Path(ellipseIn: CGRect(x: q.x - 3.5, y: q.y - 3.5, width: 7, height: 7)), with: .color(col))
+                ctx.stroke(Path(ellipseIn: CGRect(x: q.x - 3.5, y: q.y - 3.5, width: 7, height: 7)), with: .color(.white), lineWidth: 1)
+            }
+            let dx = mmB.x - mmA.x, dy = mmB.y - mmA.y
+            let d = hypot(dx, dy)
+            var ang = atan2(dy, dx) * 180 / .pi
+            if ang < 0 { ang += 360 }
+            let text = String(format: "%.2f mm", d)
+            let sub = String(format: "ΔX %.2f · ΔY %.2f · %.1f°", dx, dy, ang)
+            let mid = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 - 22)
+            let r = CGRect(x: mid.x - 78, y: mid.y - 15, width: 156, height: 32)
+            ctx.fill(Path(roundedRect: r, cornerRadius: 6), with: .color(Color.black.opacity(0.75)))
+            ctx.draw(Text(text).font(.system(size: 12, weight: .semibold)).foregroundColor(.white), at: CGPoint(x: mid.x, y: mid.y - 6))
+            ctx.draw(Text(sub).font(.system(size: 9)).foregroundColor(.white.opacity(0.85)), at: CGPoint(x: mid.x, y: mid.y + 8))
+        }
     }
 }
 
@@ -695,7 +785,23 @@ struct DesignCanvas: View, Equatable {
                     ctx.draw(Image(decorative: R.image, scale: 1), in: r)
                     ctx.opacity = 1
                 }
-                if !L.polylines.isEmpty {
+                if L.kind == .line && L.stitch {
+                    // đường may mờ + từng lỗ
+                    var guide = Path(), holes = Path()
+                    for poly in L.polylines where !poly.isEmpty {
+                        let q = poly.map(b.m)
+                        guide.move(to: wpt(q[0].x, q[0].y))
+                        for v in q.dropFirst() { guide.addLine(to: wpt(v.x, v.y)) }
+                    }
+                    for (c, d) in L.stitchHoles {
+                        let shape = GCodeBuilder.holeShape(at: c, dir: d, size: L.stitchSize, shape: L.stitchShape).map(b.m)
+                        holes.move(to: wpt(shape[0].x, shape[0].y))
+                        for v in shape.dropFirst() { holes.addLine(to: wpt(v.x, v.y)) }
+                    }
+                    let col = Color(hex: L.color).opacity(L.enabled ? 1 : 0.25)
+                    ctx.stroke(guide, with: .color(col.opacity(0.25)), style: StrokeStyle(lineWidth: 0.5, dash: [2, 2]))
+                    ctx.stroke(holes, with: .color(col), lineWidth: L.enabled ? 1.2 : 0.6)
+                } else if !L.polylines.isEmpty {
                     var p = Path()
                     for poly in L.polylines where !poly.isEmpty {
                         let q = poly.map(b.m)
@@ -773,6 +879,42 @@ struct LayerRow: View {
 
     private func setCurve(_ c: [Double]) { layer.setGrayCurve(c) }
 
+    /// Đục lỗ may: thay đường liền bằng các lỗ cách đều.
+    @ViewBuilder private var stitchControls: some View {
+        Toggle("Đục lỗ may (thay đường liền bằng lỗ)", isOn: $layer.stitch)
+            .font(.caption)
+            .help("Laser cắt xuyên từng lỗ dọc đường này để khâu tay. Lỗ bắt đầu từ điểm cao nhất của đường nên mặt trước và mặt sau (đối xứng) trùng lỗ")
+        if layer.stitch {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Bước lỗ").frame(width: 62, alignment: .leading)
+                    NumberField(value: $layer.stitchSpacing, range: 1.5...10, step: 0.1, width: 48)
+                    Text("mm")
+                    Menu("Chuẩn") {
+                        ForEach([2.7, 3.0, 3.38, 3.85, 4.0], id: \.self) { v in
+                            Button(String(format: "%g mm", v)) { layer.stitchSpacing = v }
+                        }
+                    }
+                    .menuStyle(.borderlessButton).fixedSize()
+                    .help("Bước của các bộ đục lỗ da thường gặp")
+                }
+                HStack {
+                    Text("Cỡ lỗ").frame(width: 62, alignment: .leading)
+                    NumberField(value: $layer.stitchSize, range: 0.3...3, step: 0.1, width: 48)
+                    Text("mm")
+                    Picker("", selection: $layer.stitchShape) {
+                        ForEach(StitchShape.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .labelsHidden().frame(width: 92)
+                }
+                .help("Tròn: đường kính lỗ. Xiên: chiều dài vạch xiên 45° như bộ đục lỗ. Mặt sau chọn hướng xiên ngược với mặt trước")
+                Text("\(layer.stitchHoles.count) lỗ · dùng công suất / tốc độ cắt xuyên da (Áp dụng preset sẽ lấy thông số Cắt)")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            .font(.caption)
+        }
+    }
+
     private func curveBinding(_ i: Int) -> Binding<Double> {
         Binding(get: { layer.grayCurve.indices.contains(i) ? layer.grayCurve[i] : 0 },
                 set: { v in
@@ -835,6 +977,7 @@ struct LayerRow: View {
             }
             Toggle(project.airEnabled ? "Thổi khí khi chạy lớp này" : "Thổi khí (đang tắt – bật \"Máy có khí thổi tự động\" ở cột trái)",
                    isOn: $layer.airAssist).font(.caption).disabled(!project.airEnabled)
+            if layer.kind == .line { stitchControls }
             if layer.kind == .image {
                 HStack {
                     Picker("Dither", selection: $layer.dither) {

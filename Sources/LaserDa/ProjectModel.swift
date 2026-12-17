@@ -73,6 +73,7 @@ final class ProjectModel: ObservableObject {
             x.powerContrast == y.powerContrast && x.whiteClip == y.whiteClip &&
             x.blackPoint == y.blackPoint && x.whitePoint == y.whitePoint &&
             x.localContrast == y.localContrast && x.sharpen == y.sharpen &&
+            x.stitch == y.stitch && x.stitchSpacing == y.stitchSpacing && x.stitchSize == y.stitchSize && x.stitchShape == y.stitchShape &&
             x.bidirectional == y.bidirectional && x.scanOffset == y.scanOffset && x.dpi == y.dpi && x.dither == y.dither && x.order == y.order && x.airAssist == y.airAssist
         }
     }
@@ -226,7 +227,8 @@ final class ProjectModel: ObservableObject {
             out.append(LaserLayer(name: d.name, color: s.color, kind: .line, enabled: d.enabled,
                                   power: d.power, speed: d.speed, passes: d.passes,
                                   polylines: s.polylines, order: d.order,
-                                  airAssist: d.name == "Cắt" || d.name.hasPrefix("Hằn")))
+                                  airAssist: d.name == "Cắt" || d.name.hasPrefix("Hằn") || d.name.hasPrefix("Đục"),
+                                  stitch: d.name.hasPrefix("Đục")))
         }
         layers = out
         docWidth = doc.widthMM; docHeight = doc.heightMM
@@ -258,6 +260,12 @@ final class ProjectModel: ObservableObject {
 
     func apply(_ p: MaterialPreset) {
         for i in layers.indices {
+            if layers[i].kind == .line && layers[i].stitch {
+                // đục lỗ may = cắt xuyên: dùng thông số cắt của vật liệu
+                layers[i].power = p.cutPower; layers[i].speed = p.cutSpeed; layers[i].passes = p.cutPasses
+                if p.cutPower == 0 { layers[i].enabled = false }
+                continue
+            }
             switch (layers[i].kind, layers[i].color.uppercased()) {
             case (.image, _):
                 // bảng thang xám co giãn theo công suất mới của preset (giữ hình dạng đường cong đã chỉnh)

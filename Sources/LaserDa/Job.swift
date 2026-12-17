@@ -2,6 +2,14 @@ import Foundation
 import CoreGraphics
 
 enum LayerKind: String, Codable { case line = "Nét (Line)", image = "Khắc ảnh (Image)" }
+/// Kiểu lỗ may khi đục bằng laser.
+enum StitchShape: String, Codable, CaseIterable, Identifiable {
+    case round = "Tròn"
+    case slantRight = "Xiên ⟋"
+    case slantLeft = "Xiên ⟍"
+    var id: String { rawValue }
+}
+
 enum DitherMode: String, Codable, CaseIterable, Identifiable {
     case grayscale = "Thang xám (đổi công suất)"
     case jarvis = "Jarvis", stucki = "Stucki", atkinson = "Atkinson", floyd = "Floyd–Steinberg"
@@ -96,6 +104,16 @@ struct LaserLayer: Identifiable {
     var dither: DitherMode = .jarvis
     var order: Int = 0
     var airAssist: Bool = true          // bật khí thổi (M8/M7) khi chạy lớp này
+    // Đục lỗ may (chỉ lớp nét): thay đường liền bằng các lỗ cách đều để khâu tay
+    var stitch = false
+    var stitchSpacing: Double = 3.0     // mm giữa 2 lỗ (như bước đục 3 mm)
+    var stitchSize: Double = 1.0        // mm – đường kính lỗ tròn / chiều dài lỗ xiên
+    var stitchShape: StitchShape = .round
+
+    /// Các lỗ may (tâm + hướng đường may, toạ độ tài liệu) của lớp này.
+    var stitchHoles: [(CGPoint, CGVector)] {
+        polylines.flatMap { GCodeBuilder.stitchPoints($0, spacing: stitchSpacing) }
+    }
 
     /// Thông số mặc định theo màu (quy ước file của mình: đỏ = cắt, xanh dương = hằn, đen = nét khắc, xanh lá = căn chỉnh).
     static func defaults(for color: String) -> (name: String, power: Double, speed: Double, passes: Int, enabled: Bool, order: Int) {
@@ -104,6 +122,7 @@ struct LaserLayer: Identifiable {
         case "#0000FF", "#0050FF": return ("Hằn / đường may", 18, 3000, 1, true, 20)
         case "#000000", "#333333": return ("Khắc nét", 20, 2000, 1, true, 15)
         case "#00E000", "#00A040", "#008000", "#00FF00": return ("Căn chỉnh (tắt)", 5, 4000, 1, false, 5)
+        case "#FF00FF", "#E000E0": return ("Đục lỗ may", 95, 900, 1, true, 25)
         default: return ("Nét \(color)", 20, 2000, 1, true, 18)
         }
     }
@@ -202,12 +221,86 @@ struct GCodeBuilder {
             let air = airEnabled && L.airAssist
             g.append(air ? airOn : "M9")
             switch L.kind {
-            case .line: g += vector(L)
+            case .line: g += L.stitch ? stitchHoles(L) : vector(L)
             case .image: g += raster(L)
             }
         }
         g += ["M5 S0", "M9", "G0 X\(f(offsetX)) Y\(f(offsetY))"]
         return g
+    }
+
+    // MARK: Đục lỗ may
+
+    /// Chia đường thành các lỗ cách đều. Đường khép kín: số lỗ = làm tròn(chu vi / bước), bước co giãn nhẹ cho đều,
+    /// bắt đầu từ điểm cao nhất của đường → mặt trước và mặt sau (hình đối xứng gương) có lỗ trùng nhau.
+    /// Đường hở: có lỗ ở cả 2 đầu.
+    static func stitchPoints(_ poly: [CGPoint], spacing: Double) -> [(CGPoint, CGVector)] {
+        guard poly.count >= 2, spacing > 0.2 else { return [] }
+        let closed = hypot(poly[0].x - poly[poly.count - 1].x, poly[0].y - poly[poly.count - 1].y) < 0.05
+        var pts = poly
+        if closed {
+            pts.removeLast()
+            // điểm cao nhất (y nhỏ nhất trong toạ độ tài liệu); hoà thì lấy điểm giữa theo x
+            let minY = pts.map(\.y).min()!
+            let tops = pts.indices.filter { pts[$0].y - minY < 0.01 }
+            let i0 = tops[tops.count / 2]
+            pts = Array(pts[i0...] + pts[..<i0]) + [pts[i0]]
+        }
+        var cum = [0.0]
+        for i in 1..<pts.count { cum.append(cum[i - 1] + hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y)) }
+        let total = cum.last!
+        guard total > 0.1 else { return [] }
+        let n = max(closed ? 3 : 1, Int((total / spacing).rounded()))
+        let step = total / Double(n)
+        let count = closed ? n : n + 1
+        var out: [(CGPoint, CGVector)] = []
+        var j = 1
+        for k in 0..<count {
+            let d = min(total, Double(k) * step)
+            while j < pts.count - 1 && cum[j] < d { j += 1 }
+            let a = pts[j - 1], b = pts[j]
+            let seg = max(1e-9, cum[j] - cum[j - 1])
+            let t = (d - cum[j - 1]) / seg
+            let len = hypot(b.x - a.x, b.y - a.y)
+            let dir = len > 0 ? CGVector(dx: (b.x - a.x) / len, dy: (b.y - a.y) / len) : CGVector(dx: 1, dy: 0)
+            out.append((CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t), dir))
+        }
+        return out
+    }
+
+    /// Hình một lỗ (toạ độ tài liệu): tròn = đa giác 16 cạnh khép kín; xiên = vạch thẳng nghiêng 45° so với đường may.
+    static func holeShape(at c: CGPoint, dir: CGVector, size: Double, shape: StitchShape) -> [CGPoint] {
+        switch shape {
+        case .round:
+            let r = max(0.05, size / 2)
+            return (0...16).map { i in
+                let a = Double(i) / 16 * 2 * .pi
+                return CGPoint(x: c.x + r * cos(a), y: c.y + r * sin(a))
+            }
+        case .slantRight, .slantLeft:
+            let ang = (shape == .slantRight ? 1.0 : -1.0) * .pi / 4
+            let dx = dir.dx * cos(ang) - dir.dy * sin(ang), dy = dir.dx * sin(ang) + dir.dy * cos(ang)
+            let h = size / 2
+            return [CGPoint(x: c.x - dx * h, y: c.y - dy * h), CGPoint(x: c.x + dx * h, y: c.y + dy * h)]
+        }
+    }
+
+    private func stitchHoles(_ L: LaserLayer) -> [String] {
+        let holes = L.stitchHoles
+        guard !holes.isEmpty else { return [] }
+        let sv = s(L.power)
+        var out = ["; \(holes.count) lỗ may, cách \(L.stitchSpacing) mm, \(L.stitchShape.rawValue) \(L.stitchSize) mm", "M4 S0"]
+        for _ in 0..<max(1, L.passes) {
+            for (c, d) in holes {
+                let shape = Self.holeShape(at: c, dir: d, size: L.stitchSize, shape: L.stitchShape).map(m)
+                out.append("G0 X\(f(shape[0].x)) Y\(f(shape[0].y))")
+                out.append("G1 X\(f(shape[1].x)) Y\(f(shape[1].y)) S\(sv) F\(Int(L.speed))")
+                for q in shape.dropFirst(2) { out.append("G1 X\(f(q.x)) Y\(f(q.y))") }
+                out.append("G1 S0")
+            }
+        }
+        out.append("M5 S0")
+        return out
     }
 
     // MARK: Vector
@@ -695,6 +788,11 @@ struct GCodeBuilder {
         var t = 0.0
         for L in layers where L.enabled {
             switch L.kind {
+            case .line where L.stitch:
+                // mỗi lỗ: cắt chu vi lỗ + chạy nhanh tới lỗ kế + thời gian tăng/giảm tốc
+                let holes = L.stitchHoles.count
+                let cutLen = L.stitchShape == .round ? Double.pi * L.stitchSize : L.stitchSize
+                t += Double(holes) * Double(max(1, L.passes)) * (cutLen / max(1, L.speed) + L.stitchSpacing / 6000 + 0.15 / 60)
             case .line:
                 var len = 0.0
                 for p in L.polylines { for k in 1..<max(1, p.count) { len += hypot(p[k].x - p[k-1].x, p[k].y - p[k-1].y) } }
