@@ -752,9 +752,7 @@ struct LayerRow: View {
                     HStack {
                         Toggle("Âm bản", isOn: $layer.negative)
                         Spacer()
-                        Button("Mặc định") {
-                            layer.brightness = 0; layer.contrast = 0; layer.gamma = 1; layer.negative = false
-                        }.controlSize(.small)
+                        Button("Mặc định") { layer.resetToneAdjust() }.controlSize(.small)
                     }
                 }
                 .font(.caption)
@@ -884,13 +882,15 @@ struct ImagePreviewPanel: View {
     @EnvironmentObject var project: ProjectModel
     @EnvironmentObject var grbl: GrblController
     @LState private var image: CGImage? = nil
+    @LState private var stats: PowerStats? = nil
     @LState private var showOriginal = false
     @LState private var generation = 0
     @LState private var busy = false
 
     /// Đổi khi bất kỳ thông số ảnh nào đổi → tính lại ảnh xem trước.
     private var key: String {
-        "\(layer.brightness)|\(layer.contrast)|\(layer.gamma)|\(layer.negative)|\(layer.dither.rawValue)|\(layer.dpi)|\(layer.grayCurve)"
+        "\(layer.brightness)|\(layer.contrast)|\(layer.gamma)|\(layer.negative)|\(layer.dither.rawValue)|\(layer.dpi)|\(layer.grayCurve)|" +
+        "\(layer.powerContrast)|\(layer.whiteClip)|\(layer.blackPoint)|\(layer.whitePoint)|\(layer.power)"
     }
     private var gray: Bool { layer.dither == .grayscale }
 
@@ -953,21 +953,44 @@ struct ImagePreviewPanel: View {
                 Text("dpi").font(.caption)
             }
             Divider()
-            Text("Chỉnh ảnh").font(.subheadline.bold())
+            Text("Tông ảnh").font(.subheadline.bold())
+            HStack {
+                Button {
+                    if let r = GCodeBuilder.autoLevels(layer) { layer.blackPoint = r.black; layer.whitePoint = r.white }
+                    else { project.notice = "Ảnh gần như một màu – không tự cân tông được." }
+                } label: { Label("Tự cân tông", systemImage: "wand.and.stars") }
+                .help("Kéo tông tối nhất của ảnh về mức Đen, tông sáng nhất (trừ nền trắng) về mức Rất nhạt → dùng hết bảng công suất")
+                Spacer()
+                Button("Bỏ") { layer.blackPoint = 0; layer.whitePoint = 100 }
+                    .disabled(layer.blackPoint == 0 && layer.whitePoint == 100)
+            }
+            .controlSize(.small)
+            HStack {
+                Text("Điểm đen").frame(width: 62, alignment: .leading)
+                NumberField(value: $layer.blackPoint, range: 0...99, step: 0.5, width: 44)
+                Spacer()
+                Text("Điểm trắng")
+                NumberField(value: $layer.whitePoint, range: 1...100, step: 0.5, width: 44)
+                Text("%").font(.caption)
+            }
+            .help("Tông ảnh gốc từ điểm đen tới điểm trắng được giãn ra hết bảng công suất. 0 và 100 = không giãn")
+            row("Ngưỡng trắng", $layer.whiteClip, 50...100, 0.5, unit: "%")
+                .help("Chỗ nào trong ảnh gốc sáng từ mức này trở lên thì không đốt – giữ nền da sạch. 100 = tắt")
             row("Tương phản", $layer.contrast, -100...100, 1, unit: "%")
+                .help("Tương phản của ảnh: tách tông sáng / tối rõ hơn trước khi đổi ra công suất")
             row("Độ sáng", $layer.brightness, -100...100, 1, unit: "%")
             row("Gamma", $layer.gamma, 0.3...3, 0.05, unit: "")
             HStack {
                 Toggle("Âm bản", isOn: $layer.negative)
                 Spacer()
-                Button("Đặt lại") {
-                    layer.brightness = 0; layer.contrast = 0; layer.gamma = 1; layer.negative = false
-                }
-                .controlSize(.small)
+                Button("Đặt lại tông") { layer.resetToneAdjust() }
+                    .controlSize(.small)
             }
             Divider()
             if gray {
                 Text("Công suất (%) theo độ đậm").font(.subheadline.bold())
+                row("Tương phản", $layer.powerContrast, -100...100, 1, unit: "%")
+                    .help("Tương phản công suất: giãn 3 mức Nhạt / Giữa / Đậm ra xa mức Giữa (dương) hoặc dồn lại (âm). Rất nhạt và Đen giữ nguyên")
                 HStack(spacing: 4) {
                     ForEach(0..<5, id: \.self) { i in
                         VStack(spacing: 1) {
@@ -976,6 +999,10 @@ struct ImagePreviewPanel: View {
                             Text(LaserLayer.grayCurveLabels[i]).font(.caption2).foregroundStyle(.secondary)
                         }
                     }
+                }
+                if layer.powerContrast != 0 {
+                    Text("Đốt thật: " + layer.effectiveCurve.map { String(format: "%g", ($0 * 10).rounded() / 10) }.joined(separator: " · ") + " %")
+                        .font(.caption).foregroundStyle(.orange)
                 }
                 HStack {
                     Button("Nối thẳng") {
@@ -989,6 +1016,9 @@ struct ImagePreviewPanel: View {
                 Text("Công suất").font(.subheadline.bold())
                 row("Công suất", $layer.power, 0...100, 0.5, unit: "%")
             }
+            Divider()
+            Text("Biểu đồ công suất").font(.subheadline.bold())
+            if let st = stats { PowerHistogramView(stats: st) } else { ProgressView().controlSize(.small) }
             Text(gray
                  ? "Đậm nhạt trong ảnh = công suất thật theo bảng 5 mức. Tăng tương phản để tách tông rõ hơn; gamma > 1 làm tông giữa đậm hơn."
                  : "Mỗi điểm đen = một chấm đốt cùng công suất. Tăng độ sáng nếu ảnh quá dày chấm (dễ cháy loang).")
@@ -1008,7 +1038,7 @@ struct ImagePreviewPanel: View {
 
     private func row(_ title: String, _ v: Binding<Double>, _ r: ClosedRange<Double>, _ step: Double, unit: String) -> some View {
         HStack {
-            Text(title).frame(width: 80, alignment: .leading)
+            Text(title).lineLimit(1).fixedSize().frame(width: 88, alignment: .leading)
             Slider(value: v, in: r, step: step)
             NumberField(value: v, range: r, step: step, width: 52)
             Text(unit).font(.caption).frame(width: 14, alignment: .leading)
@@ -1022,10 +1052,11 @@ struct ImagePreviewPanel: View {
         let L = layer
         busy = true
         DispatchQueue.global(qos: .userInitiated).async {
-            let img = GCodeBuilder.processedPreview(L)
+            let r = GCodeBuilder.processedPreview(L)
+            let st = r.map { PowerStats(counts: $0.counts, total: $0.total, layer: L) }
             DispatchQueue.main.async {
                 guard gen == generation else { return }
-                image = img; busy = false
+                image = r?.image; stats = st; busy = false
             }
         }
     }
@@ -1039,6 +1070,94 @@ struct ImagePreviewPanel: View {
         alert.addButton(withTitle: "Lưu"); alert.addButton(withTitle: "Huỷ")
         if alert.runModal() == .alertFirstButtonReturn, !field.stringValue.isEmpty {
             project.saveCurrentAsPreset(name: field.stringValue)
+        }
+    }
+}
+
+/// Thống kê điểm đốt theo công suất, tính từ ảnh xem trước.
+struct PowerStats {
+    let gray: Bool
+    let top: Double                 // công suất lớn nhất (%)
+    let bins: [Double]              // tỉ lệ điểm đốt trong mỗi khoảng công suất 0…top
+    let burnedFraction: Double      // phần diện tích ảnh có đốt
+    let p10: Double, p90: Double    // 80 % điểm đốt nằm trong khoảng này (%)
+    let curve: [Double]
+
+    static let binCount = 30
+
+    init(counts: [Int], total: Int, layer L: LaserLayer) {
+        gray = L.dither == .grayscale
+        curve = L.effectiveCurve
+        top = gray ? max(0.1, curve.max() ?? L.power) : max(0.1, L.power)
+        let burned = counts.dropFirst().reduce(0, +)
+        burnedFraction = total > 0 ? Double(burned) / Double(total) : 0
+        var b = [Double](repeating: 0, count: Self.binCount)
+        var pw: [(Double, Int)] = []
+        for v in 1...255 where counts[v] > 0 {
+            let p = gray ? L.grayPower(Double(v) / 255) : L.power
+            pw.append((p, counts[v]))
+            b[min(Self.binCount - 1, max(0, Int(p / top * Double(Self.binCount))))] += Double(counts[v])
+        }
+        bins = burned > 0 ? b.map { $0 / Double(burned) } : b
+        pw.sort { $0.0 < $1.0 }
+        func pct(_ q: Double) -> Double {
+            let target = Double(burned) * q
+            var acc = 0.0
+            for (p, c) in pw { acc += Double(c); if acc >= target { return p } }
+            return pw.last?.0 ?? 0
+        }
+        p10 = pct(0.1); p90 = pct(0.9)
+    }
+}
+
+/// Biểu đồ: bao nhiêu phần ảnh sẽ đốt ở mỗi mức công suất. Vạch cam = 5 mức của bảng (sau tương phản công suất).
+struct PowerHistogramView: View {
+    let stats: PowerStats
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            let peak = max(0.0001, stats.bins.max() ?? 1)
+            GeometryReader { geo in
+                let bw = geo.size.width / CGFloat(stats.bins.count)
+                ZStack(alignment: .bottomLeading) {
+                    Rectangle().fill(Color.gray.opacity(0.08))
+                    ForEach(stats.bins.indices, id: \.self) { i in
+                        let t = (Double(i) + 0.5) / Double(stats.bins.count)
+                        Rectangle()
+                            .fill(Color(white: max(0, 0.85 - 0.85 * t)))
+                            .frame(width: max(1, bw - 1), height: geo.size.height * CGFloat(stats.bins[i] / peak))
+                            .offset(x: CGFloat(i) * bw)
+                    }
+                    if stats.gray {
+                        ForEach(stats.curve.indices, id: \.self) { i in
+                            Rectangle().fill(Color.orange)
+                                .frame(width: 1.5, height: geo.size.height)
+                                .offset(x: geo.size.width * CGFloat(stats.curve[i] / stats.top) - 0.75)
+                        }
+                    }
+                }
+            }
+            .frame(height: 70)
+            HStack {
+                Text("0 %"); Spacer(); Text(String(format: "%g %%", (stats.top * 10).rounded() / 10))
+            }
+            .font(.caption2).foregroundStyle(.secondary)
+            Group {
+                if stats.burnedFraction == 0 {
+                    Text("Không có điểm nào được đốt.")
+                } else if stats.gray {
+                    Text(String(format: "Đốt %.0f %% diện tích ảnh. 80 %% điểm đốt ở %.1f–%.1f %% công suất.",
+                                stats.burnedFraction * 100, stats.p10, stats.p90))
+                } else {
+                    Text(String(format: "Chấm đốt chiếm %.0f %% diện tích, tất cả ở %g %% công suất.",
+                                stats.burnedFraction * 100, stats.top))
+                }
+            }
+            .font(.caption).fixedSize(horizontal: false, vertical: true)
+            if stats.gray {
+                Text("Cột dồn về một phía → tăng tương phản / Tự cân tông để dùng hết dải công suất. Vạch cam = 5 mức của bảng.")
+                    .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }

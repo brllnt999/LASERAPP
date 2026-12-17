@@ -70,6 +70,8 @@ final class ProjectModel: ObservableObject {
             x.id == y.id && x.name == y.name && x.enabled == y.enabled && x.power == y.power && x.speed == y.speed &&
             x.passes == y.passes && x.minPower == y.minPower && x.grayCurve == y.grayCurve &&
             x.brightness == y.brightness && x.contrast == y.contrast && x.gamma == y.gamma && x.negative == y.negative &&
+            x.powerContrast == y.powerContrast && x.whiteClip == y.whiteClip &&
+            x.blackPoint == y.blackPoint && x.whitePoint == y.whitePoint &&
             x.bidirectional == y.bidirectional && x.scanOffset == y.scanOffset && x.dpi == y.dpi && x.dither == y.dither && x.order == y.order && x.airAssist == y.airAssist
         }
     }
@@ -266,6 +268,10 @@ final class ProjectModel: ObservableObject {
                 if let v = p.imageBrightness { layers[i].brightness = v }
                 if let v = p.imageContrast { layers[i].contrast = v }
                 if let v = p.imageGamma { layers[i].gamma = v }
+                if let v = p.imagePowerContrast { layers[i].powerContrast = v }
+                if let v = p.imageWhiteClip { layers[i].whiteClip = v }
+                if let v = p.imageBlackPoint { layers[i].blackPoint = v }
+                if let v = p.imageWhitePoint { layers[i].whitePoint = v }
             case (.line, "#FF0000"), (.line, "#E00000"):
                 layers[i].power = p.cutPower; layers[i].speed = p.cutSpeed; layers[i].passes = p.cutPasses
             case (.line, "#0000FF"), (.line, "#0050FF"):
@@ -303,6 +309,8 @@ final class ProjectModel: ObservableObject {
         p.imageDither = L.dither.rawValue
         p.imageBrightness = L.brightness; p.imageContrast = L.contrast; p.imageGamma = L.gamma
         p.imageGrayCurve = L.grayCurve
+        p.imagePowerContrast = L.powerContrast; p.imageWhiteClip = L.whiteClip
+        p.imageBlackPoint = L.blackPoint; p.imageWhitePoint = L.whitePoint
     }
 
     /// Lưu thông số khắc ảnh của lớp vào preset đang chọn.

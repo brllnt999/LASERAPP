@@ -80,6 +80,11 @@ Có thể **xuất G-code** (nút ⇪) để chạy bằng phần mềm khác.
 - **Quét**: khắc 2 chiều (nhanh) hoặc 1 chiều (nét hơn); **Bù lệch 2 chiều** (mm) khi cạnh dọc bị răng cưa/bóng mờ.
 - **Chạy đà** tự tính theo tốc độ (v²/2a + 20 %, gia tốc ước lượng 1000 mm/s²) để đốt đúng tốc độ ở mép ảnh.
 - **Xem & chỉnh ảnh sẽ khắc** (mở khung lớn giữa cửa sổ, Esc để đóng): xem đúng các điểm / mức công suất sẽ đốt, chỉnh **tương phản (%)**, độ sáng, gamma, âm bản, dither và thấy kết quả ngay; so với ảnh gốc. **Lưu vào preset** đang chọn hoặc **Lưu thành preset mới** (lưu cả công suất, tốc độ, dpi, dither, chỉnh ảnh, bảng thang xám). Dòng chú thích dưới lớp ảnh cho biết khoảng dòng (mm) theo dpi.
+  - **Biểu đồ công suất**: bao nhiêu phần ảnh sẽ đốt ở mỗi mức công suất (vạch cam = 5 mức của bảng). Cột dồn một chỗ = ảnh ra gần như một màu.
+  - **Tương phản công suất (%)**: giãn 3 mức Nhạt / Giữa / Đậm ra xa mức Giữa (âm = dồn lại). Rất nhạt và Đen giữ nguyên nên không vượt khoảng đã thử.
+  - **Ngưỡng trắng (%)**: chỗ ảnh gốc sáng từ mức này trở lên thì không đốt (100 = tắt), giữ nền sạch.
+  - **Tự cân tông / Điểm đen – Điểm trắng**: kéo tông tối nhất của ảnh về mức Đen, tông sáng nhất (trừ nền trắng) về mức Rất nhạt.
+  - Tất cả lưu vào preset cùng các chỉnh ảnh khác. Dải thử 10 mức luôn khắc theo bảng 5 mức gốc.
 
 ## 6. Bảng thử vật liệu
 Cột bên trái → **Tạo bảng thử công suất / tốc độ…**: chọn khắc hoặc cắt, khoảng công suất, khoảng tốc độ, số hàng/cột.

@@ -27,6 +27,14 @@ struct LaserLayer: Identifiable {
     var contrast: Double = 0         // -100…100
     var gamma: Double = 1            // 0.3…3; > 1 làm tông giữa đậm hơn
     var negative = false             // âm bản (đốt chỗ sáng)
+    /// Tương phản công suất (-100…100 %): giãn 3 mức giữa của bảng 5 mức ra xa (hoặc dồn lại gần) mức Giữa.
+    /// Mức Rất nhạt và Đen giữ nguyên → không bao giờ vượt khoảng công suất đã thử.
+    var powerContrast: Double = 0
+    /// Ngưỡng trắng (%): chỗ trong ảnh gốc sáng từ mức này trở lên thì không đốt (100 = tắt). Giữ nền sạch.
+    var whiteClip: Double = 100
+    /// Điểm đen / điểm trắng (% độ sáng ảnh gốc): kéo dải tông thật của ảnh ra hết bảng công suất ("Tự cân tông").
+    var blackPoint: Double = 0
+    var whitePoint: Double = 100
     // Quét
     var bidirectional = true         // khắc cả 2 chiều (nhanh); tắt = 1 chiều (nét hơn trên máy dây đai)
     var scanOffset: Double = 0       // mm – bù lệch giữa 2 chiều quét (như "Scanning Offset" của LightBurn)
@@ -36,7 +44,23 @@ struct LaserLayer: Identifiable {
 
     /// Đưa các chỉnh ảnh về mặc định.
     mutating func resetImageAdjust() {
-        brightness = 0; contrast = 0; gamma = 1; negative = false; bidirectional = true; scanOffset = 0
+        resetToneAdjust(); bidirectional = true; scanOffset = 0
+    }
+
+    /// Đưa các chỉnh tông (sáng, tương phản ảnh, gamma, âm bản, tương phản công suất, ngưỡng trắng, điểm đen/trắng) về mặc định.
+    mutating func resetToneAdjust() {
+        brightness = 0; contrast = 0; gamma = 1; negative = false
+        powerContrast = 0; whiteClip = 100; blackPoint = 0; whitePoint = 100
+    }
+
+    /// Bảng 5 mức sau khi áp tương phản công suất – đây là công suất thật sẽ đốt.
+    var effectiveCurve: [Double] {
+        let c = grayCurve.count >= 2 ? grayCurve : [minPower, power]
+        guard powerContrast != 0, c.count >= 3, let lo = c.first, let hi = c.last else { return c }
+        let mid = c[c.count / 2], k = 1 + max(-100, min(100, powerContrast)) / 100
+        var r = c
+        for i in 1..<(c.count - 1) { r[i] = min(max(lo, hi), max(min(lo, hi), mid + (c[i] - mid) * k)) }
+        return r
     }
 
     static let grayCurveLabels = ["Rất nhạt", "Nhạt", "Giữa", "Đậm", "Đen"]
@@ -49,7 +73,7 @@ struct LaserLayer: Identifiable {
 
     /// Công suất (%) cho mức đậm t (0 = gần trắng, 1 = đen) theo bảng 5 mức.
     func grayPower(_ t: Double) -> Double {
-        let c = grayCurve.count >= 2 ? grayCurve : [minPower, power]
+        let c = effectiveCurve
         let x = max(0, min(1, t)) * Double(c.count - 1)
         let i = min(c.count - 2, Int(x))
         return c[i] + (c[i + 1] - c[i]) * (x - Double(i))
@@ -94,6 +118,10 @@ struct MaterialPreset: Codable, Identifiable, Hashable {
     var imageContrast: Double? = nil
     var imageGamma: Double? = nil
     var imageGrayCurve: [Double]? = nil
+    var imagePowerContrast: Double? = nil
+    var imageWhiteClip: Double? = nil
+    var imageBlackPoint: Double? = nil
+    var imageWhitePoint: Double? = nil
 
     static let builtIn: [MaterialPreset] = [
         MaterialPreset(name: "Da bò lạng 0.6–0.8 mm", cutPower: 95, cutSpeed: 900, cutPasses: 1,
@@ -312,28 +340,20 @@ struct GCodeBuilder {
         guard let data = ctx.data else { return nil }
         let px = data.bindMemory(to: UInt8.self, capacity: w * h)
 
-        // bảng chỉnh tông 256 mức: độ sáng (0 = đen, 1 = trắng)
-        let cf = L.contrast >= 0 ? 1 + L.contrast / 50 : 1 + L.contrast / 100
-        let lut: [Float] = (0...255).map { v in
-            var x = Double(v) / 255
-            if L.negative { x = 1 - x }
-            x += L.brightness / 200
-            x = (x - 0.5) * cf + 0.5
-            x = min(1, max(0, x))
-            x = pow(x, max(0.1, L.gamma))
-            return Float(x * 255)
-        }
+        let (lut, skip) = toneTables(L)
 
         if mode == .grayscale {
             var out = [UInt8](repeating: 0, count: w * h)
             for i in 0..<(w * h) {
-                let burn = 255 - Int(lut[Int(px[i])].rounded())
-                out[i] = burn < 8 ? 0 : UInt8(burn)      // gần trắng thì bỏ qua
+                let v = Int(px[i])
+                let burn = 255 - Int(lut[v].rounded())
+                if skip[v] || burn < 8 { continue }               // gần trắng sau chỉnh thì bỏ qua
+                out[i] = UInt8(min(255, burn))
             }
             return (w, h, out)
         }
         var g = [Float](repeating: 0, count: w * h)
-        for i in 0..<(w * h) { g[i] = lut[Int(px[i])] }
+        for i in 0..<(w * h) { g[i] = skip[Int(px[i])] ? 255 : lut[Int(px[i])] }
         var out = [UInt8](repeating: 0, count: w * h)
 
         // nhân khuếch tán sai số: (dx, dy, trọng số), chia cho tổng
@@ -356,7 +376,7 @@ struct GCodeBuilder {
                 let i = y * w + x
                 let old = g[i]
                 let new: Float = old < 128 ? 0 : 255
-                out[i] = new == 0 ? 255 : 0
+                out[i] = new == 0 && !skip[Int(px[i])] ? 255 : 0
                 let e = old - new
                 if kernel.isEmpty || e == 0 { continue }
                 for (dx, dy, wgt) in kernel {
@@ -369,29 +389,104 @@ struct GCodeBuilder {
         return (w, h, out)
     }
 
+    /// Bảng chỉnh tông 256 mức theo độ sáng gốc của điểm ảnh:
+    /// `lut` = độ sáng sau chỉnh (0 = đen … 255 = trắng), `skip` = điểm bị ngưỡng trắng loại (không đốt).
+    /// Thứ tự: âm bản → ngưỡng trắng → điểm đen/trắng → độ sáng → tương phản → gamma.
+    static func toneTables(_ L: LaserLayer) -> ([Float], [Bool]) {
+        let cf = L.contrast >= 0 ? 1 + L.contrast / 50 : 1 + L.contrast / 100
+        let bp = max(0, min(99, L.blackPoint)) / 100
+        let wp = max(bp + 0.01, min(1, L.whitePoint / 100))
+        let levels = L.blackPoint > 0 || L.whitePoint < 100
+        var lut = [Float](repeating: 255, count: 256), skip = [Bool](repeating: false, count: 256)
+        for v in 0...255 {
+            var x = Double(v) / 255
+            if L.negative { x = 1 - x }
+            if L.whiteClip < 100 && x * 100 >= L.whiteClip - 1e-9 { skip[v] = true; continue }
+            // tông thật của ảnh [điểm đen, điểm trắng] → [đen, gần trắng]: tông sáng nhất vẫn được đốt ở mức Rất nhạt
+            // phần sáng hơn điểm trắng chuyển dần về trắng → nền trắng vẫn không đốt
+            if levels {
+                let top = wp < 0.999 ? 0.96 : 1
+                x = x <= wp ? max(0, (x - bp) / (wp - bp) * top) : top + (x - wp) / max(0.001, 1 - wp) * (1 - top)
+            }
+            x += L.brightness / 200
+            x = (x - 0.5) * cf + 0.5
+            x = min(1, max(0, x))
+            x = pow(x, max(0.1, L.gamma))
+            lut[v] = Float(x * 255)
+        }
+        return (lut, skip)
+    }
+
+    /// "Tự cân tông": tìm điểm đen / điểm trắng (%) từ tông thật của ảnh, bỏ nền trắng
+    /// (và phần đã bị ngưỡng trắng loại) và 0.5 % điểm ở mỗi đầu để vài điểm lạ không làm lệch.
+    static func autoLevels(_ L: LaserLayer) -> (black: Double, white: Double)? {
+        guard let R = L.raster else { return nil }
+        let iw = R.image.width, ih = R.image.height
+        let k = min(1, (400_000 / Double(max(1, iw * ih))).squareRoot())
+        let w = max(1, Int(Double(iw) * k)), h = max(1, Int(Double(ih) * k))
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
+        else { return nil }
+        ctx.setFillColor(gray: 1, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.interpolationQuality = .high
+        ctx.draw(R.image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let data = ctx.data else { return nil }
+        let px = data.bindMemory(to: UInt8.self, capacity: w * h)
+        let limit = L.whiteClip < 100 ? L.whiteClip / 100 : 0.98
+        var hist = [Int](repeating: 0, count: 256), n = 0
+        for i in 0..<(w * h) {
+            var x = Double(px[i]) / 255
+            if L.negative { x = 1 - x }
+            if x >= limit { continue }
+            hist[Int((x * 255).rounded())] += 1; n += 1
+        }
+        guard n >= 50 else { return nil }
+        func percentile(_ p: Double) -> Double {
+            let target = Int(Double(n) * p)
+            var acc = 0
+            for v in 0...255 { acc += hist[v]; if acc > target { return Double(v) / 255 * 100 } }
+            return 100
+        }
+        let b = (percentile(0.005) * 2).rounded(.down) / 2, wv = (percentile(0.995) * 2).rounded(.up) / 2
+        guard wv - b >= 5 else { return nil }
+        return (b, min(100, wv))
+    }
+
+    /// Kết quả xem trước: ảnh + thống kê để vẽ biểu đồ công suất.
+    struct Preview {
+        var image: CGImage?
+        /// Số điểm ở mỗi mức đốt 1…255 (chỉ số 0 = không đốt). Thang xám: mức → công suất qua `grayPower`.
+        var counts: [Int]
+        var total: Int
+    }
+
     /// Ảnh xám cho xem trước đúng như sẽ khắc (đen = đốt mạnh).
     /// Thang xám: độ đậm theo công suất thật của bảng 5 mức (so với mức Đen).
     /// Ảnh quá lớn thì giảm dpi khi xem trước cho nhanh (không ảnh hưởng lúc khắc).
-    static func processedPreview(_ L: LaserLayer, maxPixels: Double = 1_500_000) -> CGImage? {
+    static func processedPreview(_ L: LaserLayer, maxPixels: Double = 1_500_000) -> Preview? {
         var L = L
         if let R = L.raster {
             let px = (R.rect.width / 25.4 * L.dpi) * (R.rect.height / 25.4 * L.dpi)
             if px > maxPixels { L.dpi *= (maxPixels / px).squareRoot() }
         }
         guard let (w, h, lv) = dither(L) else { return nil }
-        let top = max(0.1, L.grayCurve.max() ?? L.power)
+        var counts = [Int](repeating: 0, count: 256)
+        for v in lv { counts[Int(v)] += 1 }
+        let top = max(0.1, L.effectiveCurve.max() ?? L.power)
         let shade: [UInt8] = (0...255).map { v in
             guard v > 0 else { return 255 }
             guard L.dither == .grayscale else { return 0 }
             return UInt8(max(0, min(255, 255 - L.grayPower(Double(v) / 255) / top * 255)))
         }
         var px = lv.map { shade[Int($0)] }
-        return px.withUnsafeMutableBytes { buf -> CGImage? in
+        let img = px.withUnsafeMutableBytes { buf -> CGImage? in
             guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
                                       space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
             else { return nil }
             return ctx.makeImage()
         }
+        return Preview(image: img, counts: counts, total: lv.count)
     }
 
     // MARK: Dải thử thang xám
@@ -418,7 +513,7 @@ struct GCodeBuilder {
         guard let img = ctx.makeImage() else { return [] }
         var layer = L
         layer.dither = .grayscale
-        layer.resetImageAdjust()           // ô thử: đúng mức xám, không chỉnh ảnh
+        layer.resetImageAdjust()           // ô thử: đúng mức xám của bảng 5 mức gốc, không chỉnh ảnh / tương phản công suất
         layer.bidirectional = L.bidirectional; layer.scanOffset = L.scanOffset
         layer.raster = RasterItem(image: img, rect: CGRect(x: margin, y: 0, width: wMM, height: hMM))
         var b = self
