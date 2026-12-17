@@ -33,6 +33,7 @@ struct ContentView: View {
             LayersPanel()
                 .frame(minWidth: 330, idealWidth: 360, maxWidth: 420)
         }
+        .disabled(project.previewLayerID != nil)   // modal đang mở: khoá phía sau, phím gõ không lọt vào ô bên dưới
         .fileImporter(isPresented: $importing, allowedContentTypes: [.svg, .png, .jpeg]) { result in
             if case .success(let url) = result { project.open(url: url) }
         }
@@ -49,6 +50,7 @@ struct ContentView: View {
             Text("Dải 10 ô 8 × 8 mm (98 × 8 mm) từ nhạt tới đen, đặt tại gốc + lề, dùng thông số của lớp ảnh.\nĐeo kính bảo hộ, lấy nét trước. So từng ô với tông trong ảnh rồi chỉnh bảng 5 mức.")
         }
         .sheet(isPresented: $showResume) { ResumeSheet() }
+        .overlay { imagePreviewModal }
         .alert("Bắt đầu chạy laser?", isPresented: $confirmStart) {
             Button("Huỷ", role: .cancel) { }
             Button("Bắt đầu") { grbl.startJob(project.gcode(), name: project.fileName) }
@@ -57,11 +59,40 @@ struct ContentView: View {
         }
         .onAppear {
             if keyMonitor == nil { keyMonitor = KeyJogMonitor(grbl: grbl) }
+            // mở file truyền khi chạy app: open LASERAPP.app --args /đường/dẫn/file.svg
+            if let path = CommandLine.arguments.dropFirst().first(where: { ["svg", "png", "jpg", "jpeg"].contains(URL(fileURLWithPath: $0).pathExtension.lowercased()) }),
+               FileManager.default.fileExists(atPath: path) {
+                project.open(url: URL(fileURLWithPath: path))
+            }
             // không để ô nhập nào giữ con trỏ lúc mở app, để phím mũi tên dùng được ngay
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { NSApp.keyWindow?.makeFirstResponder(nil) }
         }
         .alert(project.notice ?? "", isPresented: Binding(get: { project.notice != nil }, set: { if !$0 { project.notice = nil } })) {
             Button("OK") { project.notice = nil }
+        }
+    }
+
+    /// Khung "Xem & chỉnh ảnh sẽ khắc": modal giữa cửa sổ, nền mờ phía sau.
+    @ViewBuilder private var imagePreviewModal: some View {
+        if let id = project.previewLayerID, let current = project.layers.first(where: { $0.id == id }) {
+            let binding = Binding<LaserLayer>(
+                get: { project.layers.first(where: { $0.id == id }) ?? current },
+                set: { v in if let i = project.layers.firstIndex(where: { $0.id == id }) { project.layers[i] = v } })
+            GeometryReader { geo in
+                ZStack {
+                    Color.black.opacity(0.4)
+                        .ignoresSafeArea()
+                        .onTapGesture { project.previewLayerID = nil }
+                    ImagePreviewPanel(layer: binding) { project.previewLayerID = nil }
+                        .frame(width: min(geo.size.width - 60, 1180), height: min(geo.size.height - 50, 780))
+                        .background(Color(nsColor: .windowBackgroundColor))
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.gray.opacity(0.35)))
+                        .shadow(radius: 24)
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+            }
+            .transition(.opacity)
         }
     }
 
@@ -627,7 +658,6 @@ struct LayerRow: View {
     @EnvironmentObject var grbl: GrblController
 
     private var gray: Bool { layer.kind == .image && layer.dither == .grayscale }
-    @LState private var showPreview = false
     @LState private var showAdjust = false
     @LState private var showScan = false
 
@@ -640,11 +670,7 @@ struct LayerRow: View {
         .help(help)
     }
 
-    private func setCurve(_ c: [Double]) {
-        layer.grayCurve = c
-        layer.power = c.max() ?? layer.power
-        layer.minPower = c.first ?? layer.minPower
-    }
+    private func setCurve(_ c: [Double]) { layer.setGrayCurve(c) }
 
     private func curveBinding(_ i: Int) -> Binding<Double> {
         Binding(get: { layer.grayCurve.indices.contains(i) ? layer.grayCurve[i] : 0 },
@@ -745,11 +771,10 @@ struct LayerRow: View {
                     }
                 }
                 .font(.caption)
-                Button { showPreview = true } label: {
+                Button { project.previewLayerID = layer.id } label: {
                     Label("Xem & chỉnh ảnh sẽ khắc", systemImage: "eye")
                 }
                 .controlSize(.small)
-                .popover(isPresented: $showPreview) { ImagePreviewPanel(layer: $layer) }
                 Text(gray
                      ? "Thang xám: chạy dải thử, xem ô nào khớp tông Nhạt/Giữa/Đậm của ảnh rồi nhập công suất ô đó. Da: thử 127–170 dpi, 5–35 %."
                      : "Dither: mọi chấm cùng công suất, đậm nhạt nhờ chấm dày/thưa. Da: thử 127–170 dpi, 25–35 %. Công suất cao làm chấm loang thành mảng đều màu.")
@@ -855,7 +880,9 @@ struct ResumeSheet: View {
 /// Xem trước ảnh sẽ khắc và chỉnh ảnh trực tiếp (tương phản %, sáng, gamma, âm bản, dither); lưu vào preset.
 struct ImagePreviewPanel: View {
     @Binding var layer: LaserLayer
+    var close: () -> Void = {}
     @EnvironmentObject var project: ProjectModel
+    @EnvironmentObject var grbl: GrblController
     @LState private var image: CGImage? = nil
     @LState private var showOriginal = false
     @LState private var generation = 0
@@ -865,58 +892,118 @@ struct ImagePreviewPanel: View {
     private var key: String {
         "\(layer.brightness)|\(layer.contrast)|\(layer.gamma)|\(layer.negative)|\(layer.dither.rawValue)|\(layer.dpi)|\(layer.grayCurve)"
     }
+    private var gray: Bool { layer.dither == .grayscale }
+
+    private func curveBinding(_ i: Int) -> Binding<Double> {
+        Binding(get: { layer.grayCurve.indices.contains(i) ? layer.grayCurve[i] : 0 },
+                set: { v in
+                    var c = layer.grayCurve
+                    guard c.indices.contains(i) else { return }
+                    c[i] = min(100, max(0, v.rounded()))
+                    layer.setGrayCurve(c)
+                })
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ZStack {
-                Color.white
-                if showOriginal, let R = layer.raster {
-                    Image(decorative: R.image, scale: 1).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
-                } else if let img = image {
-                    Image(decorative: img, scale: 1).resizable().interpolation(.none).aspectRatio(contentMode: .fit)
-                }
-                if busy { ProgressView().controlSize(.small) }
-            }
-            .frame(width: 520, height: 380)
-            .border(Color.gray.opacity(0.3))
+        VStack(spacing: 0) {
             HStack {
+                Image(systemName: "eye")
+                Text("Xem & chỉnh ảnh sẽ khắc").font(.headline)
+                Text("– \(layer.name)").foregroundStyle(.secondary).lineLimit(1)
+                Spacer()
                 Picker("", selection: $showOriginal) {
                     Text("Sẽ khắc").tag(false); Text("Ảnh gốc").tag(true)
                 }
                 .pickerStyle(.segmented).labelsHidden().frame(width: 180)
-                Spacer()
-                Picker("Dither", selection: $layer.dither) {
-                    ForEach(DitherMode.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .frame(width: 250)
+                Button("Đóng", action: close).keyboardShortcut(.cancelAction)
             }
+            .padding(12)
+            Divider()
+            HStack(spacing: 0) {
+                ZStack {
+                    Color.white
+                    if showOriginal, let R = layer.raster {
+                        Image(decorative: R.image, scale: 1).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
+                    } else if let img = image {
+                        Image(decorative: img, scale: 1).resizable().interpolation(.none).aspectRatio(contentMode: .fit)
+                    }
+                    if busy { ProgressView().controlSize(.small).padding(8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing) }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .border(Color.gray.opacity(0.3))
+                .padding(12)
+                Divider()
+                ScrollView { controls.padding(14) }
+                    .frame(width: 330)
+            }
+        }
+        .onAppear { recompute() }
+        .onChange(of: key) { _ in recompute() }
+    }
+
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("Dither", selection: $layer.dither) {
+                ForEach(DitherMode.allCases) { Text($0.rawValue).tag($0) }
+            }
+            HStack {
+                Text("Độ phân giải").frame(width: 80, alignment: .leading)
+                NumberField(value: $layer.dpi, range: 50...500, step: 1, width: 52)
+                Text("dpi").font(.caption)
+            }
+            Divider()
+            Text("Chỉnh ảnh").font(.subheadline.bold())
             row("Tương phản", $layer.contrast, -100...100, 1, unit: "%")
             row("Độ sáng", $layer.brightness, -100...100, 1, unit: "%")
             row("Gamma", $layer.gamma, 0.3...3, 0.05, unit: "")
             HStack {
                 Toggle("Âm bản", isOn: $layer.negative)
                 Spacer()
-                Button("Đặt lại chỉnh ảnh") {
+                Button("Đặt lại") {
                     layer.brightness = 0; layer.contrast = 0; layer.gamma = 1; layer.negative = false
                 }
+                .controlSize(.small)
             }
-            Text(layer.dither == .grayscale
+            Divider()
+            if gray {
+                Text("Công suất (%) theo độ đậm").font(.subheadline.bold())
+                HStack(spacing: 4) {
+                    ForEach(0..<5, id: \.self) { i in
+                        VStack(spacing: 1) {
+                            TextField("", value: curveBinding(i), format: .number)
+                                .multilineTextAlignment(.center).frame(width: 50)
+                            Text(LaserLayer.grayCurveLabels[i]).font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                HStack {
+                    Button("Nối thẳng") {
+                        layer.setGrayCurve(LaserLayer.linearCurve(layer.grayCurve.first ?? 5, layer.grayCurve.last ?? layer.power))
+                    }
+                    Button("Dải thử 10 mức…") { project.requestGrayStrip(layer.id) }
+                        .disabled(!grbl.canJog)
+                }
+                .controlSize(.small)
+            } else {
+                Text("Công suất").font(.subheadline.bold())
+                row("Công suất", $layer.power, 0...100, 0.5, unit: "%")
+            }
+            Text(gray
                  ? "Đậm nhạt trong ảnh = công suất thật theo bảng 5 mức. Tăng tương phản để tách tông rõ hơn; gamma > 1 làm tông giữa đậm hơn."
                  : "Mỗi điểm đen = một chấm đốt cùng công suất. Tăng độ sáng nếu ảnh quá dày chấm (dễ cháy loang).")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()
-            HStack {
-                Button {
-                    project.saveImageSettingsToCurrentPreset(from: layer)
-                } label: { Label("Lưu vào preset \"\(project.currentPreset?.name ?? "–")\"", systemImage: "square.and.arrow.down") }
-                    .disabled(project.currentPreset == nil)
-                    .help("Ghi công suất, tốc độ, dpi, dither, tương phản, sáng, gamma, bảng thang xám vào preset đang chọn")
-                Button("Lưu thành preset mới…") { saveNew() }
+            Button {
+                project.saveImageSettingsToCurrentPreset(from: layer)
+            } label: {
+                Label("Lưu vào preset \"\(project.currentPreset?.name ?? "–")\"", systemImage: "square.and.arrow.down")
+                    .frame(maxWidth: .infinity)
             }
+            .disabled(project.currentPreset == nil)
+            .help("Ghi công suất, tốc độ, dpi, dither, tương phản, sáng, gamma, bảng thang xám vào preset đang chọn")
+            Button { saveNew() } label: { Text("Lưu thành preset mới…").frame(maxWidth: .infinity) }
         }
-        .padding(12)
-        .onAppear { recompute() }
-        .onChange(of: key) { _ in recompute() }
     }
 
     private func row(_ title: String, _ v: Binding<Double>, _ r: ClosedRange<Double>, _ step: Double, unit: String) -> some View {

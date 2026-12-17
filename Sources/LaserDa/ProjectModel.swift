@@ -349,6 +349,8 @@ final class ProjectModel: ObservableObject {
 
     /// G-code dải thử thang xám đang chờ xác nhận chạy.
     @Published var pendingStrip: [String]?
+    /// Lớp ảnh đang mở trong khung "Xem & chỉnh ảnh" (modal giữa cửa sổ).
+    @Published var previewLayerID: UUID?
 
     func requestGrayStrip(_ id: UUID) {
         guard let L = layers.first(where: { $0.id == id }), L.kind == .image else { return }

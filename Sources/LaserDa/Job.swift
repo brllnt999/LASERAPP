@@ -40,6 +40,12 @@ struct LaserLayer: Identifiable {
     }
 
     static let grayCurveLabels = ["Rất nhạt", "Nhạt", "Giữa", "Đậm", "Đen"]
+    /// Đặt bảng 5 mức; công suất lớn nhất / nhỏ nhất của lớp đi theo bảng.
+    mutating func setGrayCurve(_ c: [Double]) {
+        grayCurve = c
+        power = c.max() ?? power
+        minPower = c.first ?? minPower
+    }
 
     /// Công suất (%) cho mức đậm t (0 = gần trắng, 1 = đen) theo bảng 5 mức.
     func grayPower(_ t: Double) -> Double {
