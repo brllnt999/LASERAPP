@@ -72,6 +72,7 @@ final class ProjectModel: ObservableObject {
             x.brightness == y.brightness && x.contrast == y.contrast && x.gamma == y.gamma && x.negative == y.negative &&
             x.powerContrast == y.powerContrast && x.whiteClip == y.whiteClip &&
             x.blackPoint == y.blackPoint && x.whitePoint == y.whitePoint &&
+            x.localContrast == y.localContrast && x.sharpen == y.sharpen &&
             x.bidirectional == y.bidirectional && x.scanOffset == y.scanOffset && x.dpi == y.dpi && x.dither == y.dither && x.order == y.order && x.airAssist == y.airAssist
         }
     }
@@ -272,6 +273,8 @@ final class ProjectModel: ObservableObject {
                 if let v = p.imageWhiteClip { layers[i].whiteClip = v }
                 if let v = p.imageBlackPoint { layers[i].blackPoint = v }
                 if let v = p.imageWhitePoint { layers[i].whitePoint = v }
+                if let v = p.imageLocalContrast { layers[i].localContrast = v }
+                if let v = p.imageSharpen { layers[i].sharpen = v }
             case (.line, "#FF0000"), (.line, "#E00000"):
                 layers[i].power = p.cutPower; layers[i].speed = p.cutSpeed; layers[i].passes = p.cutPasses
             case (.line, "#0000FF"), (.line, "#0050FF"):
@@ -311,6 +314,7 @@ final class ProjectModel: ObservableObject {
         p.imageGrayCurve = L.grayCurve
         p.imagePowerContrast = L.powerContrast; p.imageWhiteClip = L.whiteClip
         p.imageBlackPoint = L.blackPoint; p.imageWhitePoint = L.whitePoint
+        p.imageLocalContrast = L.localContrast; p.imageSharpen = L.sharpen
     }
 
     /// Lưu thông số khắc ảnh của lớp vào preset đang chọn.

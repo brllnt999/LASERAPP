@@ -84,6 +84,8 @@ Có thể **xuất G-code** (nút ⇪) để chạy bằng phần mềm khác.
   - **Tương phản công suất (%)**: giãn 3 mức Nhạt / Giữa / Đậm ra xa mức Giữa (âm = dồn lại). Rất nhạt và Đen giữ nguyên nên không vượt khoảng đã thử.
   - **Ngưỡng trắng (%)**: chỗ ảnh gốc sáng từ mức này trở lên thì không đốt (100 = tắt), giữ nền sạch.
   - **Tự cân tông / Điểm đen – Điểm trắng**: kéo tông tối nhất của ảnh về mức Đen, tông sáng nhất (trừ nền trắng) về mức Rất nhạt.
+  - **TP cục bộ (%)** – tương phản cục bộ (kiểu CLAHE): tách tông trong từng vùng ~6 mm, vùng xám phẳng hiện vân / lông. Thử 30–60 %.
+  - **Làm rõ (%)** – làm nét chi tiết (unsharp mask, bán kính ~0.25 mm). Thử 20–50 %; cao quá lộ nhiễu.
   - Tất cả lưu vào preset cùng các chỉnh ảnh khác. Dải thử 10 mức luôn khắc theo bảng 5 mức gốc.
 
 ## 6. Bảng thử vật liệu

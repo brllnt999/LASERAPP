@@ -890,7 +890,7 @@ struct ImagePreviewPanel: View {
     /// Đổi khi bất kỳ thông số ảnh nào đổi → tính lại ảnh xem trước.
     private var key: String {
         "\(layer.brightness)|\(layer.contrast)|\(layer.gamma)|\(layer.negative)|\(layer.dither.rawValue)|\(layer.dpi)|\(layer.grayCurve)|" +
-        "\(layer.powerContrast)|\(layer.whiteClip)|\(layer.blackPoint)|\(layer.whitePoint)|\(layer.power)"
+        "\(layer.powerContrast)|\(layer.whiteClip)|\(layer.blackPoint)|\(layer.whitePoint)|\(layer.power)|\(layer.localContrast)|\(layer.sharpen)"
     }
     private var gray: Bool { layer.dither == .grayscale }
 
@@ -978,6 +978,10 @@ struct ImagePreviewPanel: View {
                 .help("Chỗ nào trong ảnh gốc sáng từ mức này trở lên thì không đốt – giữ nền da sạch. 100 = tắt")
             row("Tương phản", $layer.contrast, -100...100, 1, unit: "%")
                 .help("Tương phản của ảnh: tách tông sáng / tối rõ hơn trước khi đổi ra công suất")
+            row("TP cục bộ", $layer.localContrast, 0...100, 1, unit: "%")
+                .help("Tương phản cục bộ: tách tông trong từng vùng ~6 mm, vùng xám đều sẽ hiện vân / lông. Thử 30–60 %")
+            row("Làm rõ", $layer.sharpen, 0...100, 1, unit: "%")
+                .help("Làm rõ chi tiết: nét viền và chi tiết nhỏ rõ hơn. Thử 20–50 %; cao quá sẽ lộ nhiễu")
             row("Độ sáng", $layer.brightness, -100...100, 1, unit: "%")
             row("Gamma", $layer.gamma, 0.3...3, 0.05, unit: "")
             HStack {

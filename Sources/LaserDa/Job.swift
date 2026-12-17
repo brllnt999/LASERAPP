@@ -35,6 +35,10 @@ struct LaserLayer: Identifiable {
     /// Điểm đen / điểm trắng (% độ sáng ảnh gốc): kéo dải tông thật của ảnh ra hết bảng công suất ("Tự cân tông").
     var blackPoint: Double = 0
     var whitePoint: Double = 100
+    /// Tương phản cục bộ (0…100 %): tách tông trong từng vùng nhỏ (CLAHE) → vùng xám đều hiện vân / lông.
+    var localContrast: Double = 0
+    /// Làm rõ chi tiết (0…100 %): làm nét viền và chi tiết nhỏ (unsharp mask).
+    var sharpen: Double = 0
     // Quét
     var bidirectional = true         // khắc cả 2 chiều (nhanh); tắt = 1 chiều (nét hơn trên máy dây đai)
     var scanOffset: Double = 0       // mm – bù lệch giữa 2 chiều quét (như "Scanning Offset" của LightBurn)
@@ -51,6 +55,7 @@ struct LaserLayer: Identifiable {
     mutating func resetToneAdjust() {
         brightness = 0; contrast = 0; gamma = 1; negative = false
         powerContrast = 0; whiteClip = 100; blackPoint = 0; whitePoint = 100
+        localContrast = 0; sharpen = 0
     }
 
     /// Bảng 5 mức sau khi áp tương phản công suất – đây là công suất thật sẽ đốt.
@@ -122,6 +127,8 @@ struct MaterialPreset: Codable, Identifiable, Hashable {
     var imageWhiteClip: Double? = nil
     var imageBlackPoint: Double? = nil
     var imageWhitePoint: Double? = nil
+    var imageLocalContrast: Double? = nil
+    var imageSharpen: Double? = nil
 
     static let builtIn: [MaterialPreset] = [
         MaterialPreset(name: "Da bò lạng 0.6–0.8 mm", cutPower: 95, cutSpeed: 900, cutPasses: 1,
@@ -339,6 +346,7 @@ struct GCodeBuilder {
         ctx.draw(R.image, in: CGRect(x: 0, y: 0, width: w, height: h))
         guard let data = ctx.data else { return nil }
         let px = data.bindMemory(to: UInt8.self, capacity: w * h)
+        enhance(px, w: w, h: h, L: L, pxPerMM: dpi / 25.4)
 
         let (lut, skip) = toneTables(L)
 
@@ -387,6 +395,97 @@ struct GCodeBuilder {
             }
         }
         return (w, h, out)
+    }
+
+    // MARK: Làm ảnh nhiều tông hơn
+
+    /// Điểm sáng từ mức này trở lên coi là nền trắng: không đổi, không tính vào thống kê tông.
+    static let backgroundLevel: UInt8 = 250
+
+    /// Tương phản cục bộ rồi làm rõ chi tiết, trên lưới điểm theo dpi khắc (độ lớn tính theo mm nên xem trước và khắc giống nhau).
+    static func enhance(_ px: UnsafeMutablePointer<UInt8>, w: Int, h: Int, L: LaserLayer, pxPerMM: Double) {
+        if L.localContrast > 0 { localContrast(px, w: w, h: h, strength: min(1, L.localContrast / 100), pxPerMM: pxPerMM) }
+        if L.sharpen > 0 { unsharp(px, w: w, h: h, amount: min(1, L.sharpen / 100) * 2, pxPerMM: pxPerMM) }
+    }
+
+    /// CLAHE: chia ảnh thành ô ~6 mm, mỗi ô cân bằng tông riêng (giới hạn để không khuếch đại nhiễu),
+    /// nội suy giữa các ô cho mượt, rồi trộn với ảnh gốc theo `strength`. Nền trắng giữ nguyên.
+    static func localContrast(_ px: UnsafeMutablePointer<UInt8>, w: Int, h: Int, strength: Double, pxPerMM: Double) {
+        let tile = max(8, Int((6 * pxPerMM).rounded()))
+        let nx = max(1, (w + tile - 1) / tile), ny = max(1, (h + tile - 1) / tile)
+        let bg = Int(backgroundLevel)
+        var maps = [[UInt8]](repeating: Array(0...255).map { UInt8($0) }, count: nx * ny)
+        for ty in 0..<ny {
+            for tx in 0..<nx {
+                var hist = [Int](repeating: 0, count: 256), n = 0
+                for y in (ty * tile)..<min(h, (ty + 1) * tile) {
+                    for x in (tx * tile)..<min(w, (tx + 1) * tile) {
+                        let v = Int(px[y * w + x]); if v < bg { hist[v] += 1; n += 1 }
+                    }
+                }
+                guard n >= 16 else { continue }
+                // giới hạn mỗi mức ≤ 3 × trung bình, phần thừa chia đều → tương phản tăng có chừng mực
+                let limit = max(1, 3 * n / bg)
+                var excess = 0
+                for v in 0..<bg where hist[v] > limit { excess += hist[v] - limit; hist[v] = limit }
+                let add = excess / bg, rem = excess % bg
+                for v in 0..<bg { hist[v] += add + (v < rem ? 1 : 0) }
+                var acc = 0, m = maps[ty * nx + tx]
+                for v in 0..<bg {
+                    acc += hist[v]
+                    m[v] = UInt8(min(bg - 1, Int((Double(acc) / Double(n) * Double(bg - 1)).rounded())))
+                }
+                maps[ty * nx + tx] = m
+            }
+        }
+        let t = Double(tile)
+        for y in 0..<h {
+            let fy = (Double(y) + 0.5) / t - 0.5
+            let y0 = max(0, min(ny - 1, Int(fy.rounded(.down)))), y1 = min(ny - 1, y0 + 1)
+            let wy = max(0, min(1, fy - Double(y0)))
+            for x in 0..<w {
+                let i = y * w + x, v = Int(px[i])
+                if v >= bg { continue }
+                let fx = (Double(x) + 0.5) / t - 0.5
+                let x0 = max(0, min(nx - 1, Int(fx.rounded(.down)))), x1 = min(nx - 1, x0 + 1)
+                let wx = max(0, min(1, fx - Double(x0)))
+                let a = Double(maps[y0 * nx + x0][v]), b = Double(maps[y0 * nx + x1][v])
+                let c = Double(maps[y1 * nx + x0][v]), d = Double(maps[y1 * nx + x1][v])
+                let eq = (a * (1 - wx) + b * wx) * (1 - wy) + (c * (1 - wx) + d * wx) * wy
+                px[i] = UInt8(max(0, min(Double(bg - 1), (Double(v) + (eq - Double(v)) * strength).rounded())))
+            }
+        }
+    }
+
+    /// Unsharp mask: ảnh + amount × (ảnh − ảnh làm mờ bán kính ~0.25 mm). Nền trắng giữ nguyên.
+    static func unsharp(_ px: UnsafeMutablePointer<UInt8>, w: Int, h: Int, amount: Double, pxPerMM: Double) {
+        let r = max(1, Int((0.25 * pxPerMM).rounded()))
+        var a = (0..<(w * h)).map { Float(px[$0]) }, b = a
+        // 3 lần làm mờ hộp ≈ làm mờ Gauss
+        for _ in 0..<3 {
+            for y in 0..<h {                                   // theo hàng
+                var sum: Float = 0
+                for k in -r...r { sum += a[y * w + max(0, min(w - 1, k))] }
+                for x in 0..<w {
+                    b[y * w + x] = sum / Float(2 * r + 1)
+                    sum += a[y * w + min(w - 1, x + r + 1)] - a[y * w + max(0, x - r)]
+                }
+            }
+            for x in 0..<w {                                   // theo cột
+                var sum: Float = 0
+                for k in -r...r { sum += b[max(0, min(h - 1, k)) * w + x] }
+                for y in 0..<h {
+                    a[y * w + x] = sum / Float(2 * r + 1)
+                    sum += b[min(h - 1, y + r + 1) * w + x] - b[max(0, y - r) * w + x]
+                }
+            }
+        }
+        let bg = Float(backgroundLevel), k = Float(amount)
+        for i in 0..<(w * h) {
+            let v = Float(px[i])
+            if v >= bg { continue }
+            px[i] = UInt8(max(0, min(bg - 1, (v + k * (v - a[i])).rounded())))
+        }
     }
 
     /// Bảng chỉnh tông 256 mức theo độ sáng gốc của điểm ảnh:
