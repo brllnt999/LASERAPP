@@ -112,3 +112,5 @@ Luôn bật khí thổi khi cắt gỗ, để sẵn bình chữa cháy và khôn
 | `ContentView.swift` | Giao diện: bảng máy, xem trước bàn 410×400, danh sách lớp, console |
 
 Mở sẵn một file khi chạy app: `open LASERAPP.app --args /đường/dẫn/file.svg`
+
+**Thước mm trên bàn cắt**: cạnh trên (X) và cạnh trái (Y) theo toạ độ máy, vạch tự dày/thưa theo mức phóng (tới 0.5 mm). Dải xanh = vùng thiết kế, vạch xanh = gốc X0 Y0, tam giác cam = đầu laser.

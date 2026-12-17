@@ -467,7 +467,8 @@ struct BedPreview: View {
     }
 
     private func baseK(_ size: CGSize) -> Double {
-        min(size.width / project.bedW, size.height / project.bedH) * 0.96
+        let t = Double(RulerOverlay.thick)
+        return min((size.width - t) / project.bedW, (size.height - t) / project.bedH) * 0.96
     }
 
     private func setZoom(_ z: Double) { zoom = min(zMax, max(zMin, z)) }
@@ -475,7 +476,8 @@ struct BedPreview: View {
     private func fitDesign(_ size: CGSize) {
         guard let r = designBounds, r.width > 0 || r.height > 0 else { return }
         let w = max(r.width, 5) * 1.25, h = max(r.height, 5) * 1.25
-        let k = min(size.width / w, size.height / h)
+        let t = Double(RulerOverlay.thick)
+        let k = min((size.width - t) / w, (size.height - t) / h)
         setZoom(k / baseK(size))
         center = CGPoint(x: r.midX, y: r.midY)
     }
@@ -486,8 +488,10 @@ struct BedPreview: View {
             let W = project.bedW, H = project.bedH
             let k = baseK(size) * zoom
             let c = center ?? CGPoint(x: W / 2, y: H / 2)
-            let ox = size.width / 2 - c.x * k
-            let oy = size.height / 2 - (H - c.y) * k
+            // vùng nhìn chừa chỗ cho thước ở cạnh trên và cạnh trái
+            let t = Double(RulerOverlay.thick)
+            let ox = t + (size.width - t) / 2 - c.x * k
+            let oy = t + (size.height - t) / 2 - (H - c.y) * k
 
             ZStack(alignment: .bottomTrailing) {
                 ZStack {
@@ -511,6 +515,11 @@ struct BedPreview: View {
                     ctx.stroke(cross, with: .color(.blue), lineWidth: 1.5)
                     ctx.draw(Text("X0 Y0").font(.caption2).foregroundColor(.blue), at: CGPoint(x: o.x + 18, y: o.y - 8))
                 }
+                // thước mm ở cạnh trên và cạnh trái (toạ độ bàn máy)
+                RulerOverlay(k: k, ox: ox, oy: oy, bedW: W, bedH: H,
+                             head: CGPoint(x: grbl.posX + grbl.wcoX, y: grbl.posY + grbl.wcoY),
+                             origin: CGPoint(x: grbl.wcoX, y: grbl.wcoY), design: designBounds)
+                    .allowsHitTesting(false)
                 }
                 .contentShape(Rectangle())
                 // kéo chuột để di chuyển khung nhìn
@@ -554,6 +563,98 @@ struct BedPreview: View {
             .clipped()
         }
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+}
+
+/// Thước mm dọc cạnh trên (X) và cạnh trái (Y) của khung xem bàn, theo toạ độ máy.
+/// Vạch tự dày / thưa theo mức phóng; dải xanh = vùng thiết kế, vạch xanh = gốc X0 Y0, tam giác cam = đầu laser.
+struct RulerOverlay: View {
+    let k, ox, oy, bedW, bedH: Double
+    let head: CGPoint, origin: CGPoint
+    let design: CGRect?
+    static let thick: CGFloat = 20
+
+    /// Bước vạch nhỏ nhất ≥ 5 px và bước có số ≥ 45 px.
+    private func steps() -> (minor: Double, major: Double) {
+        let nice: [Double] = [0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500]
+        let minor = nice.first { $0 * k >= 5 } ?? 500
+        let major = nice.first { $0 * k >= 45 && $0 >= minor * 2 } ?? 500
+        return (minor, major)
+    }
+
+    var body: some View {
+        Canvas { ctx, size in
+            let t = Self.thick
+            let (minor, major) = steps()
+            let mid = major / 2
+            let bg = Color(nsColor: .windowBackgroundColor).opacity(0.93)
+            let ink = Color(nsColor: .secondaryLabelColor)
+            func sx(_ x: Double) -> CGFloat { ox + x * k }
+            func sy(_ y: Double) -> CGFloat { oy + (bedH - y) * k }
+            func isMultiple(_ v: Double, _ s: Double) -> Bool { abs(v / s - (v / s).rounded()) < 1e-6 }
+            func label(_ v: Double) -> String { v == v.rounded() ? String(Int(v)) : String(format: "%.1f", v) }
+
+            // nền thước
+            ctx.fill(Path(CGRect(x: 0, y: 0, width: size.width, height: t)), with: .color(bg))
+            ctx.fill(Path(CGRect(x: 0, y: 0, width: t, height: size.height)), with: .color(bg))
+
+            // vùng thiết kế
+            if let d = design, d.width > 0 || d.height > 0 {
+                ctx.fill(Path(CGRect(x: sx(d.minX), y: 0, width: max(1, d.width * k), height: t)), with: .color(.blue.opacity(0.12)))
+                ctx.fill(Path(CGRect(x: 0, y: sy(d.maxY), width: t, height: max(1, d.height * k))), with: .color(.blue.opacity(0.12)))
+            }
+
+            // X: chỉ vẽ phần nhìn thấy
+            let x0 = max(0, ((0 - ox) / k / minor).rounded(.down) * minor)
+            let x1 = min(bedW, ((Double(size.width) - ox) / k / minor).rounded(.up) * minor)
+            var ticks = Path()
+            if x0 <= x1 {
+                for x in stride(from: x0, through: x1, by: minor) {
+                    let px = sx(x); if px < t { continue }
+                    let len: CGFloat = isMultiple(x, major) ? t * 0.55 : isMultiple(x, mid) ? t * 0.38 : t * 0.22
+                    ticks.move(to: CGPoint(x: px, y: t)); ticks.addLine(to: CGPoint(x: px, y: t - len))
+                    if isMultiple(x, major) {
+                        ctx.draw(Text(label(x)).font(.system(size: 9)).foregroundColor(ink), at: CGPoint(x: px + 2, y: 1), anchor: .topLeading)
+                    }
+                }
+            }
+            // Y (0 ở dưới, như máy)
+            let yA = max(0, (bedH - (Double(size.height) - oy) / k) / minor).rounded(.down) * minor
+            let yB = min(bedH, ((bedH - (0 - oy) / k) / minor).rounded(.up) * minor)
+            if yA <= yB {
+                for y in stride(from: yA, through: yB, by: minor) {
+                    let py = sy(y); if py < t { continue }
+                    let len: CGFloat = isMultiple(y, major) ? t * 0.55 : isMultiple(y, mid) ? t * 0.38 : t * 0.22
+                    ticks.move(to: CGPoint(x: t, y: py)); ticks.addLine(to: CGPoint(x: t - len, y: py))
+                    if isMultiple(y, major) {
+                        var c = ctx
+                        c.translateBy(x: 1, y: py - 2)
+                        c.rotate(by: .degrees(-90))
+                        c.draw(Text(label(y)).font(.system(size: 9)).foregroundColor(ink), at: .zero, anchor: .topLeading)
+                    }
+                }
+            }
+            ctx.stroke(ticks, with: .color(ink), lineWidth: 0.7)
+
+            // gốc X0 Y0 (xanh) và đầu laser (cam)
+            var o = Path()
+            o.move(to: CGPoint(x: sx(origin.x), y: 0)); o.addLine(to: CGPoint(x: sx(origin.x), y: t))
+            o.move(to: CGPoint(x: 0, y: sy(origin.y))); o.addLine(to: CGPoint(x: t, y: sy(origin.y)))
+            ctx.stroke(o, with: .color(.blue), lineWidth: 1.2)
+            var h = Path()
+            let hx = sx(head.x), hy = sy(head.y)
+            h.move(to: CGPoint(x: hx, y: t)); h.addLine(to: CGPoint(x: hx - 4, y: t - 7)); h.addLine(to: CGPoint(x: hx + 4, y: t - 7)); h.closeSubpath()
+            h.move(to: CGPoint(x: t, y: hy)); h.addLine(to: CGPoint(x: t - 7, y: hy - 4)); h.addLine(to: CGPoint(x: t - 7, y: hy + 4)); h.closeSubpath()
+            ctx.fill(h, with: .color(.orange))
+
+            // viền và ô góc
+            var edge = Path()
+            edge.move(to: CGPoint(x: 0, y: t)); edge.addLine(to: CGPoint(x: size.width, y: t))
+            edge.move(to: CGPoint(x: t, y: 0)); edge.addLine(to: CGPoint(x: t, y: size.height))
+            ctx.stroke(edge, with: .color(Color.gray.opacity(0.5)), lineWidth: 0.5)
+            ctx.fill(Path(CGRect(x: 0, y: 0, width: t, height: t)), with: .color(Color(nsColor: .windowBackgroundColor)))
+            ctx.draw(Text("mm").font(.system(size: 8)).foregroundColor(ink), at: CGPoint(x: t / 2, y: t / 2))
+        }
     }
 }
 
