@@ -410,31 +410,42 @@ struct GCodeBuilder {
 
     /// CLAHE: chia ảnh thành ô ~6 mm, mỗi ô cân bằng tông riêng (giới hạn để không khuếch đại nhiễu),
     /// nội suy giữa các ô cho mượt, rồi trộn với ảnh gốc theo `strength`. Nền trắng giữ nguyên.
+    /// Chống viền sáng ở mép: phần nền trong ô được lấp bằng phân bố tông cả ảnh, và giữ độ sáng trung bình mỗi ô.
     static func localContrast(_ px: UnsafeMutablePointer<UInt8>, w: Int, h: Int, strength: Double, pxPerMM: Double) {
         let tile = max(8, Int((6 * pxPerMM).rounded()))
         let nx = max(1, (w + tile - 1) / tile), ny = max(1, (h + tile - 1) / tile)
         let bg = Int(backgroundLevel)
-        var maps = [[UInt8]](repeating: Array(0...255).map { UInt8($0) }, count: nx * ny)
+        // phân bố tông của cả ảnh (bỏ nền): dùng thay cho phần nền trắng trong mỗi ô
+        var global = [Double](repeating: 0, count: 256), gn = 0.0
+        for i in 0..<(w * h) { let v = Int(px[i]); if v < bg { global[v] += 1; gn += 1 } }
+        guard gn > 0 else { return }
+        var maps = [[Double]](repeating: (0...255).map { Double($0) }, count: nx * ny)
         for ty in 0..<ny {
             for tx in 0..<nx {
-                var hist = [Int](repeating: 0, count: 256), n = 0
-                for y in (ty * tile)..<min(h, (ty + 1) * tile) {
-                    for x in (tx * tile)..<min(w, (tx + 1) * tile) {
-                        let v = Int(px[y * w + x]); if v < bg { hist[v] += 1; n += 1 }
-                    }
-                }
+                var hist = [Double](repeating: 0, count: 256), n = 0.0, sum = 0.0
+                let ys = (ty * tile)..<min(h, (ty + 1) * tile), xs = (tx * tile)..<min(w, (tx + 1) * tile)
+                for y in ys { for x in xs { let v = Int(px[y * w + x]); if v < bg { hist[v] += 1; n += 1; sum += Double(v) } } }
                 guard n >= 16 else { continue }
+                let mean = sum / n
+                // ô sát mép: phần nền được lấp bằng phân bố của cả ảnh → không bị cân bằng chỉ trên một tông
+                let missing = Double(ys.count * xs.count) - n
+                if missing > 0 { for v in 0..<bg { hist[v] += global[v] * missing / gn } }
+                let total = hist.reduce(0, +)
                 // giới hạn mỗi mức ≤ 3 × trung bình, phần thừa chia đều → tương phản tăng có chừng mực
-                let limit = max(1, 3 * n / bg)
-                var excess = 0
+                let limit = 3 * total / Double(bg)
+                var excess = 0.0
                 for v in 0..<bg where hist[v] > limit { excess += hist[v] - limit; hist[v] = limit }
-                let add = excess / bg, rem = excess % bg
-                for v in 0..<bg { hist[v] += add + (v < rem ? 1 : 0) }
-                var acc = 0, m = maps[ty * nx + tx]
+                for v in 0..<bg { hist[v] += excess / Double(bg) }
+                var acc = 0.0, m = maps[ty * nx + tx]
                 for v in 0..<bg {
                     acc += hist[v]
-                    m[v] = UInt8(min(bg - 1, Int((Double(acc) / Double(n) * Double(bg - 1)).rounded())))
+                    m[v] = (acc - hist[v] / 2) / total * Double(bg - 1)
                 }
+                // giữ độ sáng trung bình của ô: chỉ tách tông, không làm sáng / tối cả mảng
+                var mapped = 0.0
+                for y in ys { for x in xs { let v = Int(px[y * w + x]); if v < bg { mapped += m[v] } } }
+                let shift = mapped / n - mean
+                for v in 0..<bg { m[v] -= shift }
                 maps[ty * nx + tx] = m
             }
         }
@@ -449,8 +460,8 @@ struct GCodeBuilder {
                 let fx = (Double(x) + 0.5) / t - 0.5
                 let x0 = max(0, min(nx - 1, Int(fx.rounded(.down)))), x1 = min(nx - 1, x0 + 1)
                 let wx = max(0, min(1, fx - Double(x0)))
-                let a = Double(maps[y0 * nx + x0][v]), b = Double(maps[y0 * nx + x1][v])
-                let c = Double(maps[y1 * nx + x0][v]), d = Double(maps[y1 * nx + x1][v])
+                let a = maps[y0 * nx + x0][v], b = maps[y0 * nx + x1][v]
+                let c = maps[y1 * nx + x0][v], d = maps[y1 * nx + x1][v]
                 let eq = (a * (1 - wx) + b * wx) * (1 - wy) + (c * (1 - wx) + d * wx) * wy
                 px[i] = UInt8(max(0, min(Double(bg - 1), (Double(v) + (eq - Double(v)) * strength).rounded())))
             }
