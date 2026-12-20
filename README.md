@@ -118,3 +118,10 @@ Mở sẵn một file khi chạy app: `open LASERAPP.app --args /đường/dẫn
 **Đo khoảng cách**: bấm nút **Đo** dưới khung bàn rồi kéo chuột (hoặc giữ ⌥ rồi kéo bất cứ lúc nào). Hai đầu tự bắt dính vào điểm của thiết kế (đỉnh nét, góc ảnh, tâm lỗ may, gốc X0 Y0); giữ ⇧ để đo thẳng ngang / dọc / 45°. Hiện khoảng cách, ΔX, ΔY, góc.
 
 **Đục lỗ may**: lớp nét bật **Đục lỗ may** → laser cắt xuyên từng lỗ cách đều dọc đường thay cho đường liền. Chỉnh bước lỗ (có sẵn bước của bộ đục 2.7 / 3 / 3.38 / 3.85 / 4 mm), cỡ lỗ, kiểu tròn hoặc xiên 45°. Lỗ bắt đầu từ điểm cao nhất của đường và chia đều chu vi → mặt trước và mặt sau (đối xứng gương) trùng lỗ khi úp vào nhau. Nét màu tím `#FF00FF` trong SVG tự thành lớp "Đục lỗ may"; Áp dụng preset sẽ dùng thông số Cắt cho lớp này.
+
+**Kiểu chạy của lớp nét** (menu "Kiểu chạy" trong mỗi lớp nét):
+- **Đường** – chạy theo nét như trước (cắt, hằn, vẽ nét).
+- **Khắc phủ** – quét kín bên trong các hình khép kín (quy tắc chẵn-lẻ: hình trong hình thì để trống), như Fill của LightBurn.
+- **Nét dày** – quét một dải rộng (chỉnh bề rộng, mm) dọc theo mỗi nét, cả nét hở → nét đậm, rõ.
+- **Đục lỗ may** – xem phần trên.
+Khắc phủ / Nét dày dùng bộ khắc ảnh: khoảng dòng theo dpi, chạy đà tự tính, khắc 2 chiều, bù lệch; có thể chạy thêm đường viền sau khi phủ cho mép sắc.

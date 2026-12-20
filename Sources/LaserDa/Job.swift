@@ -2,6 +2,14 @@ import Foundation
 import CoreGraphics
 
 enum LayerKind: String, Codable { case line = "Nét (Line)", image = "Khắc ảnh (Image)" }
+/// Cách chạy một lớp nét.
+enum LineMode: String, Codable, CaseIterable, Identifiable {
+    case line = "Đường"            // chạy theo đường (cắt / hằn / vẽ nét)
+    case fill = "Khắc phủ"         // quét kín bên trong các hình khép kín
+    case thick = "Nét dày"         // quét một dải rộng dọc theo mỗi đường
+    var id: String { rawValue }
+}
+
 /// Kiểu lỗ may khi đục bằng laser.
 enum StitchShape: String, Codable, CaseIterable, Identifiable {
     case round = "Tròn"
@@ -104,6 +112,10 @@ struct LaserLayer: Identifiable {
     var dither: DitherMode = .jarvis
     var order: Int = 0
     var airAssist: Bool = true          // bật khí thổi (M8/M7) khi chạy lớp này
+    // Khắc phủ / nét dày (chỉ lớp nét): quét như khắc ảnh, khoảng dòng theo `dpi`
+    var lineMode: LineMode = .line
+    var strokeWidth: Double = 0.6       // mm – bề rộng nét khi "Nét dày"
+    var fillOutline = false             // chạy thêm đường viền sau khi phủ cho mép sắc
     // Đục lỗ may (chỉ lớp nét): thay đường liền bằng các lỗ cách đều để khâu tay
     var stitch = false
     var stitchSpacing: Double = 3.0     // mm giữa 2 lỗ (như bước đục 3 mm)
@@ -221,12 +233,71 @@ struct GCodeBuilder {
             let air = airEnabled && L.airAssist
             g.append(air ? airOn : "M9")
             switch L.kind {
-            case .line: g += L.stitch ? stitchHoles(L) : vector(L)
+            case .line:
+                if L.stitch { g += stitchHoles(L) }
+                else if L.lineMode == .line { g += vector(L) }
+                else {
+                    g += vectorFill(L)
+                    if L.fillOutline { g += vector(L) }
+                }
             case .image: g += raster(L)
             }
         }
         g += ["M5 S0", "M9", "G0 X\(f(offsetX)) Y\(f(offsetY))"]
         return g
+    }
+
+    // MARK: Khắc phủ / nét dày
+
+    /// Vẽ lớp nét thành ảnh đen trắng theo dpi của lớp: Khắc phủ = tô kín hình khép kín (chẵn-lẻ),
+    /// Nét dày = tô dải rộng `strokeWidth` dọc mỗi đường. Trả về ảnh + khung (toạ độ tài liệu, mm).
+    static func fillRaster(_ L: LaserLayer) -> RasterItem? {
+        let polys = L.polylines.filter { $0.count >= 2 }
+        var path = CGMutablePath()
+        for p in polys {
+            let closed = hypot(p[0].x - p[p.count - 1].x, p[0].y - p[p.count - 1].y) < 0.05
+            if L.lineMode == .fill && !closed { continue }
+            path.addLines(between: p)
+            if closed { path.closeSubpath() }
+        }
+        if path.isEmpty { return nil }
+        if L.lineMode == .thick {
+            path = path.copy(strokingWithWidth: max(0.05, L.strokeWidth), lineCap: .round, lineJoin: .round, miterLimit: 4).mutableCopy()!
+        }
+        let step = 25.4 / max(1, L.dpi)
+        var box = path.boundingBoxOfPath.insetBy(dx: -step, dy: -step)
+        // khung theo đúng lưới điểm để mỗi điểm ảnh = một dòng quét
+        let w = max(1, Int((box.width / step).rounded(.up))), h = max(1, Int((box.height / step).rounded(.up)))
+        box.size = CGSize(width: Double(w) * step, height: Double(h) * step)
+        guard w * h < 40_000_000,
+              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
+        else { return nil }
+        ctx.setFillColor(gray: 1, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        // tài liệu (Y xuống) → điểm ảnh (Y lên): hàng trên cùng của ảnh = box.minY
+        ctx.translateBy(x: 0, y: CGFloat(h))
+        ctx.scaleBy(x: 1 / step, y: -1 / step)
+        ctx.translateBy(x: -box.minX, y: -box.minY)
+        ctx.addPath(path)
+        ctx.setFillColor(gray: 0, alpha: 1)
+        ctx.fillPath(using: .evenOdd)
+        guard let img = ctx.makeImage() else { return nil }
+        return RasterItem(image: img, rect: box)
+    }
+
+    /// Lớp tạm kiểu ảnh để quét phủ bằng bộ khắc ảnh (chạy đà, 2 chiều, bù lệch dùng chung).
+    static func fillLayer(_ L: LaserLayer) -> LaserLayer? {
+        guard let R = fillRaster(L) else { return nil }
+        var T = L
+        T.kind = .image; T.raster = R; T.dither = .threshold; T.polylines = []
+        T.resetToneAdjust()
+        return T
+    }
+
+    private func vectorFill(_ L: LaserLayer) -> [String] {
+        guard let T = Self.fillLayer(L) else { return ["; \(L.name): không có hình khép kín để khắc phủ"] }
+        return ["; \(L.lineMode.rawValue) – khoảng dòng \(String(format: "%.3f", T.lineInterval)) mm"] + raster(T)
     }
 
     // MARK: Đục lỗ may
@@ -788,6 +859,11 @@ struct GCodeBuilder {
         var t = 0.0
         for L in layers where L.enabled {
             switch L.kind {
+            case .line where !L.stitch && L.lineMode != .line:
+                if let T = Self.fillLayer(L) { t += estimateMinutes([T]) }
+                if L.fillOutline {
+                    var o = L; o.lineMode = .line; t += estimateMinutes([o])
+                }
             case .line where L.stitch:
                 // mỗi lỗ: cắt chu vi lỗ + chạy nhanh tới lỗ kế + thời gian tăng/giảm tốc
                 let holes = L.stitchHoles.count

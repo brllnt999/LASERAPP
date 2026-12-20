@@ -785,7 +785,25 @@ struct DesignCanvas: View, Equatable {
                     ctx.draw(Image(decorative: R.image, scale: 1), in: r)
                     ctx.opacity = 1
                 }
-                if L.kind == .line && L.stitch {
+                if L.kind == .line && !L.stitch && L.lineMode != .line {
+                    // khắc phủ / nét dày: tô vùng sẽ quét
+                    var p = Path()
+                    for poly in L.polylines where poly.count >= 2 {
+                        let q = poly.map(b.m)
+                        let closed = hypot(poly[0].x - poly[poly.count - 1].x, poly[0].y - poly[poly.count - 1].y) < 0.05
+                        if L.lineMode == .fill && !closed { continue }
+                        p.move(to: wpt(q[0].x, q[0].y))
+                        for v in q.dropFirst() { p.addLine(to: wpt(v.x, v.y)) }
+                        if closed { p.closeSubpath() }
+                    }
+                    let col = Color(hex: L.color).opacity(L.enabled ? 0.55 : 0.15)
+                    if L.lineMode == .fill {
+                        ctx.fill(p, with: .color(col), style: FillStyle(eoFill: true))
+                    } else {
+                        ctx.stroke(p, with: .color(col), style: StrokeStyle(lineWidth: max(1, L.strokeWidth * k), lineCap: .round, lineJoin: .round))
+                    }
+                    if L.fillOutline { ctx.stroke(p, with: .color(Color(hex: L.color).opacity(L.enabled ? 1 : 0.25)), lineWidth: 1) }
+                } else if L.kind == .line && L.stitch {
                     // đường may mờ + từng lỗ
                     var guide = Path(), holes = Path()
                     for poly in L.polylines where !poly.isEmpty {
@@ -881,9 +899,46 @@ struct LayerRow: View {
 
     /// Đục lỗ may: thay đường liền bằng các lỗ cách đều.
     @ViewBuilder private var stitchControls: some View {
-        Toggle("Đục lỗ may (thay đường liền bằng lỗ)", isOn: $layer.stitch)
+        HStack {
+            Text("Kiểu chạy").frame(width: 62, alignment: .leading)
+            Picker("", selection: Binding<String>(
+                get: { layer.stitch ? "stitch" : layer.lineMode.rawValue },
+                set: { v in
+                    if v == "stitch" { layer.stitch = true; layer.lineMode = .line }
+                    else { layer.stitch = false; layer.lineMode = LineMode(rawValue: v) ?? .line }
+                })) {
+                ForEach(LineMode.allCases) { Text($0.rawValue).tag($0.rawValue) }
+                Text("Đục lỗ may").tag("stitch")
+            }
+            .labelsHidden()
+        }
+        .font(.caption)
+        .help("Đường: chạy theo nét. Khắc phủ: quét kín bên trong hình khép kín. Nét dày: quét dải rộng dọc mỗi nét. Đục lỗ may: cắt xuyên các lỗ cách đều để khâu")
+        if !layer.stitch && layer.lineMode != .line {
+            VStack(alignment: .leading, spacing: 4) {
+                if layer.lineMode == .thick {
+                    HStack {
+                        Text("Bề rộng nét").frame(width: 72, alignment: .leading)
+                        NumberField(value: $layer.strokeWidth, range: 0.1...10, step: 0.1, width: 48)
+                        Text("mm")
+                    }
+                }
+                HStack {
+                    Text("Khoảng dòng").frame(width: 72, alignment: .leading)
+                    NumberField(value: $layer.dpi, range: 50...500, step: 1, width: 48)
+                    Text(String(format: "dpi = %.3f mm", layer.lineInterval))
+                }
+                .help("Khoảng cách giữa 2 dòng quét. 254 dpi = 0.1 mm (phủ kín, đậm); 170 dpi ≈ 0.15 mm (nhanh hơn, nhạt hơn)")
+                Toggle("Khắc 2 chiều (nhanh hơn)", isOn: $layer.bidirectional)
+                Toggle("Chạy thêm đường viền sau khi phủ (mép sắc)", isOn: $layer.fillOutline)
+                if layer.lineMode == .fill && !layer.polylines.contains(where: { $0.count > 2 && hypot($0[0].x - $0[$0.count - 1].x, $0[0].y - $0[$0.count - 1].y) < 0.05 }) {
+                    Text("Lớp này không có hình khép kín – dùng \"Nét dày\" để làm nét đậm.").foregroundStyle(.orange)
+                }
+                Text("Khắc phủ dùng công suất thấp hơn và tốc độ cao hơn khi đi đường (da: thử 15–25 %, 3000–4000 mm/phút).")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
             .font(.caption)
-            .help("Laser cắt xuyên từng lỗ dọc đường này để khâu tay. Lỗ bắt đầu từ điểm cao nhất của đường nên mặt trước và mặt sau (đối xứng) trùng lỗ")
+        }
         if layer.stitch {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {

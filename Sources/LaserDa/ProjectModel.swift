@@ -73,7 +73,7 @@ final class ProjectModel: ObservableObject {
             x.powerContrast == y.powerContrast && x.whiteClip == y.whiteClip &&
             x.blackPoint == y.blackPoint && x.whitePoint == y.whitePoint &&
             x.localContrast == y.localContrast && x.sharpen == y.sharpen &&
-            x.stitch == y.stitch && x.stitchSpacing == y.stitchSpacing && x.stitchSize == y.stitchSize && x.stitchShape == y.stitchShape &&
+            x.stitch == y.stitch && x.lineMode == y.lineMode && x.strokeWidth == y.strokeWidth && x.fillOutline == y.fillOutline && x.stitchSpacing == y.stitchSpacing && x.stitchSize == y.stitchSize && x.stitchShape == y.stitchShape &&
             x.bidirectional == y.bidirectional && x.scanOffset == y.scanOffset && x.dpi == y.dpi && x.dither == y.dither && x.order == y.order && x.airAssist == y.airAssist
         }
     }
