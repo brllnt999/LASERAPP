@@ -114,6 +114,9 @@ struct LaserLayer: Identifiable {
     var airAssist: Bool = true          // bật khí thổi (M8/M7) khi chạy lớp này
     // Khắc phủ / nét dày (chỉ lớp nét): quét như khắc ảnh, khoảng dòng theo `dpi`
     var lineMode: LineMode = .line
+    /// Lớp nét: M3 = công suất cố định (không giảm khi máy chậm ở góc / đoạn ngắn / lỗ nhỏ).
+    /// M4 = công suất động theo tốc độ – ở công suất thấp có thể tụt dưới ngưỡng phát tia.
+    var constantPower = true
     var strokeWidth: Double = 0.6       // mm – bề rộng nét khi "Nét dày"
     var fillOutline = false             // chạy thêm đường viền sau khi phủ cho mép sắc
     // Đục lỗ may (chỉ lớp nét): thay đường liền bằng các lỗ cách đều để khâu tay
@@ -360,11 +363,11 @@ struct GCodeBuilder {
         let holes = L.stitchHoles
         guard !holes.isEmpty else { return [] }
         let sv = s(L.power)
-        var out = ["; \(holes.count) lỗ may, cách \(L.stitchSpacing) mm, \(L.stitchShape.rawValue) \(L.stitchSize) mm", "M4 S0"]
+        var out = ["; \(holes.count) lỗ may, cách \(L.stitchSpacing) mm, \(L.stitchShape.rawValue) \(L.stitchSize) mm", L.constantPower ? "M3 S0" : "M4 S0"]
         for _ in 0..<max(1, L.passes) {
             for (c, d) in holes {
                 let shape = Self.holeShape(at: c, dir: d, size: L.stitchSize, shape: L.stitchShape).map(m)
-                out.append("G0 X\(f(shape[0].x)) Y\(f(shape[0].y))")
+                out.append("G0 X\(f(shape[0].x)) Y\(f(shape[0].y))" + (L.constantPower ? " S0" : ""))
                 out.append("G1 X\(f(shape[1].x)) Y\(f(shape[1].y)) S\(sv) F\(Int(L.speed))")
                 for q in shape.dropFirst(2) { out.append("G1 X\(f(q.x)) Y\(f(q.y))") }
                 out.append("G1 S0")
@@ -385,11 +388,11 @@ struct GCodeBuilder {
         let polys = L.polylines.filter { $0.count >= 2 }.sorted { area($0) < area($1) }
             .map { Self.simplify($0, tolerance: simplifyTolerance) }
         let sv = s(L.power)
-        out.append("M4 S0")
+        out.append(L.constantPower ? "M3 S0" : "M4 S0")
         for _ in 0..<max(1, L.passes) {
             for poly in polys {
                 let p0 = m(poly[0])
-                out.append("G0 X\(f(p0.x)) Y\(f(p0.y))")
+                out.append("G0 X\(f(p0.x)) Y\(f(p0.y))" + (L.constantPower ? " S0" : ""))
                 var first = true
                 for p in poly.dropFirst() {
                     let q = m(p)

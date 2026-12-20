@@ -899,6 +899,11 @@ struct LayerRow: View {
 
     /// Đục lỗ may: thay đường liền bằng các lỗ cách đều.
     @ViewBuilder private var stitchControls: some View {
+        if layer.stitch || layer.lineMode == .line {
+            Toggle("Công suất cố định (M3)", isOn: $layer.constantPower)
+                .font(.caption)
+                .help("Bật: laser giữ đúng công suất đặt cả khi máy chạy chậm ở góc, đoạn ngắn, lỗ nhỏ – nét đều, lỗ thủng chắc. Tắt (M4): công suất giảm theo tốc độ thực tế, góc đỡ cháy hơn nhưng ở công suất thấp laser có thể không phát tia.")
+        }
         HStack {
             Text("Kiểu chạy").frame(width: 62, alignment: .leading)
             Picker("", selection: Binding<String>(

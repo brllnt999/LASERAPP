@@ -125,3 +125,8 @@ Mở sẵn một file khi chạy app: `open LASERAPP.app --args /đường/dẫn
 - **Nét dày** – quét một dải rộng (chỉnh bề rộng, mm) dọc theo mỗi nét, cả nét hở → nét đậm, rõ.
 - **Đục lỗ may** – xem phần trên.
 Khắc phủ / Nét dày dùng bộ khắc ảnh: khoảng dòng theo dpi, chạy đà tự tính, khắc 2 chiều, bù lệch; có thể chạy thêm đường viền sau khi phủ cho mép sắc.
+
+**Công suất cố định (M3)** – bật sẵn cho lớp nét (đường, cắt, hằn, đục lỗ). Ở M4 (công suất động) GRBL giảm công suất theo tốc độ thực tế; nét cong gồm nhiều đoạn ngắn và lỗ may nhỏ làm máy chạy chậm nên ở công suất thấp laser có thể không phát tia. Khi dùng M3, mọi lệnh chạy không (G0) kèm S0 nên laser luôn tắt lúc di chuyển, kể cả khi máy tắt chế độ laser ($32=0).
+
+Lưu ý: G-code được tạo lúc bấm Bắt đầu – đổi công suất trong lúc máy đang chạy không ảnh hưởng tới job đang chạy.
+
