@@ -137,6 +137,16 @@ struct ContentView: View {
             Text(grbl.jobRunning ? String(format: "%.0f %%", grbl.progress * 100)
                                  : String(format: "≈ %.0f phút", project.builder.estimateMinutes(project.layers)))
                 .foregroundStyle(.secondary).monospacedDigit().fixedSize()
+            if grbl.isConnected && (grbl.state == .run || grbl.state == .hold || grbl.ovSpindle != 100) {
+                // công suất máy đang dùng thật (S trong báo cáo trạng thái GRBL)
+                Text(String(format: "S %.0f · F %.0f", grbl.liveS, grbl.liveFeed))
+                    .font(.caption).monospacedDigit().foregroundStyle(grbl.liveS > 0 ? .orange : .secondary).fixedSize()
+                    .help("Công suất (S, thang 0–1000) và tốc độ máy đang chạy thật. S 0 khi đang khắc = laser tắt.")
+            }
+            if grbl.isConnected && grbl.ovSpindle != 100 {
+                Button(String(format: "Công suất máy %d %% – Đặt lại 100 %%", grbl.ovSpindle)) { grbl.resetSpindleOverride() }
+                    .foregroundStyle(.red).fixedSize()
+            }
             Divider().frame(height: 20)
             Button {
                 if let b = project.builder.bounds(project.layers) {

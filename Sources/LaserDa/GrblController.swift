@@ -30,6 +30,13 @@ final class GrblController: ObservableObject {
     var jogFeed: Double = 3000
     /// Laser nhẹ để quan sát vị trí (chấm sáng), tính theo %.
     @Published var pointerOn = false
+    /// Đọc từ báo cáo trạng thái GRBL: tốc độ và công suất S máy đang dùng thật, mức chỉnh công suất (Ov, %).
+    @Published var liveFeed: Double = 0
+    @Published var liveS: Double = 0
+    @Published var ovSpindle: Int = 100
+    /// Cài đặt GRBL đọc được ($30 = S tối đa, $32 = chế độ laser)
+    @Published var grblMaxS: Double? = nil
+    @Published var grblLaserMode: Bool? = nil
     @Published var pointerPower: Double = 1
     private var pointerTimer: Timer?
     /// Tự tắt laser nhẹ sau chừng này giây, phòng quên.
@@ -142,6 +149,7 @@ final class GrblController: ObservableObject {
         guard isConnected, !g54Checked else { return }
         g54Checked = true
         send("$#")
+        send("$$")
     }
 
     private func didClose() {
@@ -278,6 +286,13 @@ final class GrblController: ObservableObject {
         } else {
             send(on ? command : "M9")
         }
+    }
+
+    /// Đưa mức chỉnh công suất tức thời (Ov) về 100 % (lệnh tức thời 0x99 của GRBL).
+    func resetSpindleOverride() {
+        guard isConnected else { return }
+        port.write(Data([0x99]))
+        append("» Đặt lại công suất máy về 100 %")
     }
 
     func goToOrigin() { send("G90 G0 X0 Y0") }
@@ -444,6 +459,21 @@ final class GrblController: ObservableObject {
             checkStoredOrigin()
             return
         }
+        if line.hasPrefix("$30=") || line.hasPrefix("$31=") || line.hasPrefix("$32=") {
+            append("← \(line)")
+            let v = Double(line.split(separator: "=").last?.split(separator: " ").first ?? "") ?? -1
+            if line.hasPrefix("$30=") {
+                grblMaxS = v
+                if v != 1000 { append(String(format: "⚠︎ $30=%g: máy tính công suất tối đa là S%g, app gửi theo thang S1000 → công suất thật sai lệch. Gõ $30=1000 rồi Gửi.", v, v)) }
+            } else if line.hasPrefix("$32=") {
+                grblLaserMode = v == 1
+                if v != 1 { append("⚠︎ $32=0: máy đang TẮT chế độ laser – laser không tự tắt khi chạy không và có thể không phát đúng. Gõ $32=1 rồi Gửi.") }
+            } else if v > 0 {
+                append(String(format: "⚠︎ $31=%g: công suất tối thiểu khác 0 – laser luôn bật tối thiểu S%g khi đang khắc.", v, v))
+            }
+            return
+        }
+        if line.hasPrefix("$") && line.contains("=") { return }      // các cài đặt khác của $$: không cần hiện
         if line.hasPrefix("[G54:") {
             append("← \(line)")
             let nums = line.dropFirst(5).dropLast().split(separator: ",").compactMap { Double($0) }
@@ -476,6 +506,18 @@ final class GrblController: ObservableObject {
             if resetAfterHold && st == "Hold:0" {
                 resetAfterHold = false
                 streamer.softReset()
+            }
+        }
+        for p in parts {
+            if p.hasPrefix("FS:") {
+                let v = p.dropFirst(3).split(separator: ",").compactMap { Double($0) }
+                if v.count >= 2 { if v[0] != liveFeed { liveFeed = v[0] }; if v[1] != liveS { liveS = v[1] } }
+            } else if p.hasPrefix("Ov:") {
+                let v = p.dropFirst(3).split(separator: ",").compactMap { Int($0) }
+                if v.count >= 3, v[2] != ovSpindle {
+                    ovSpindle = v[2]
+                    if v[2] != 100 { append("⚠︎ Công suất đang bị chỉnh còn \(v[2]) % trên máy (Ov) – bấm \"Đặt lại 100 %\"") }
+                }
             }
         }
         // Trường A: chỉ có khi có phụ kiện đang bật; Ov: gửi định kỳ cùng A: → có Ov mà không có A = tắt hết
