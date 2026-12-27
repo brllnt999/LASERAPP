@@ -4,6 +4,7 @@ import AppKit
 @main
 @MainActor
 struct LaserDaApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var grbl = GrblController()
     @StateObject private var project = ProjectModel()
 
@@ -28,9 +29,16 @@ struct LaserDaApp: App {
                 .environmentObject(grbl)
                 .environmentObject(project)
                 .frame(minWidth: 1180, minHeight: 760)
+                .background(WindowReader { appDelegate.attach($0) })
         }
         .commands {
             CommandGroup(replacing: .newItem) { }
+            CommandGroup(replacing: .saveItem) {
+                Button("Ẩn cửa sổ") {
+                    // cửa sổ phụ (nếu có) thì đóng bình thường
+                    if let k = NSApp.keyWindow, k !== appDelegate.mainWindow { k.performClose(nil) } else { appDelegate.hideWindow() }
+                }.keyboardShortcut("w", modifiers: .command)
+            }
             CommandGroup(replacing: .undoRedo) {
                 Button("Hoàn tác") { editUndo(redo: false) }.keyboardShortcut("z", modifiers: .command)
                 Button("Làm lại") { editUndo(redo: true) }.keyboardShortcut("z", modifiers: [.command, .shift])

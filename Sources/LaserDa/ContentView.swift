@@ -211,7 +211,7 @@ final class KeyJogMonitor {
                 if !flags.intersection([.command, .option, .control, .shift]).isEmpty { return e }
                 if e.isARepeat { return nil }
                 if grbl.pointerOn { grbl.setPointer(false) }
-                else if grbl.canJog { grbl.setPointer(true) }
+                else if grbl.canJog && e.window?.isVisible == true { grbl.setPointer(true) }
                 return nil
             }
             let dir: (Double, Double)?
@@ -222,7 +222,8 @@ final class KeyJogMonitor {
             case 126: dir = (0, 1)
             default: dir = nil
             }
-            guard let d = dir else { return e }
+            // cửa sổ đang ẩn: không di chuyển máy
+            guard let d = dir, e.window?.isVisible == true else { return e }
             // đang gõ chữ/số trong ô nhập → để phím mũi tên di chuyển con trỏ chữ như bình thường
             if e.window?.firstResponder is NSTextView { return e }
             // chỉ cửa sổ chính (không phải bảng thử, hộp thoại)

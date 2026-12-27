@@ -135,3 +135,5 @@ Lưu ý: G-code được tạo lúc bấm Bắt đầu – đổi công suất t
 - Nét, cắt: nối các nét liền nhau, luôn chạy tới nét gần nhất, chọn điểm bắt đầu gần nhất; hình bên trong vẫn chạy trước viền ngoài.
 - Khắc ảnh, khắc phủ, nét dày: vượt khoảng trắng từ 5 mm bằng chạy nhanh (laser tắt), về đúng tốc độ khắc 1 mm trước khi đốt tiếp; các vùng cách xa nhau được quét riêng từng vùng nếu nhanh hơn.
 - Khi kết nối, app đọc `$110` (tốc độ tối đa) và `$120` (gia tốc) của máy để tính quãng chạy đà và chọn cách chạy; chưa đọc được thì dùng 6000 mm/phút và 1000 mm/s².
+
+**Đóng cửa sổ**: nút X (hoặc ⌘W) chỉ ẩn cửa sổ – job và kết nối máy vẫn chạy. Bấm biểu tượng trên Dock để hiện lại; ⌘Q để thoát hẳn.
