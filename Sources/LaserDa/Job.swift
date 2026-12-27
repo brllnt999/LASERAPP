@@ -214,7 +214,8 @@ struct GCodeBuilder {
     var offsetY: Double = 0
     var sMax: Double = 1000        // $30 của S10
     var overscan: Double = 2.0     // mm chạy đà tối thiểu khi khắc ảnh
-    var accel: Double = 1000       // mm/s² – gia tốc ước lượng (thấp = an toàn) để tính quãng chạy đà
+    var rapid: Double = 6000       // mm/phút – tốc độ chạy nhanh G0 ($110 của máy, nếu đã đọc được)
+    var accel: Double = 1000       // mm/s² – gia tốc ($120 của máy nếu đã đọc được, không thì ước lượng) để tính quãng chạy đà
 
     /// Quãng chạy đà đủ để đầu laser đạt đúng tốc độ trước khi đốt (LightBurn tự tính theo tốc độ):
     /// v² / (2a) cộng 20 %, không dưới `overscan`.
@@ -365,8 +366,12 @@ struct GCodeBuilder {
         let sv = s(L.power)
         var out = ["; \(holes.count) lỗ may, cách \(L.stitchSpacing) mm, \(L.stitchShape.rawValue) \(L.stitchSize) mm", L.constantPower ? "M3 S0" : "M4 S0"]
         for _ in 0..<max(1, L.passes) {
+            var pos: CGPoint? = nil
             for (c, d) in holes {
-                let shape = Self.holeShape(at: c, dir: d, size: L.stitchSize, shape: L.stitchShape).map(m)
+                var shape = Self.holeShape(at: c, dir: d, size: L.stitchSize, shape: L.stitchShape).map(m)
+                // bắt đầu lỗ ở điểm gần lỗ trước nhất
+                if var p = pos { shape = PathOptimizer.order([shape], from: &p)[0] }
+                pos = shape[shape.count - 1]
                 out.append("G0 X\(f(shape[0].x)) Y\(f(shape[0].y))" + (L.constantPower ? " S0" : ""))
                 out.append("G1 X\(f(shape[1].x)) Y\(f(shape[1].y)) S\(sv) F\(Int(L.speed))")
                 for q in shape.dropFirst(2) { out.append("G1 X\(f(q.x)) Y\(f(q.y))") }
@@ -384,18 +389,18 @@ struct GCodeBuilder {
 
     private func vector(_ L: LaserLayer) -> [String] {
         var out: [String] = []
-        // cắt hình bên trong trước, viền ngoài sau (theo diện tích khung bao tăng dần)
-        let polys = L.polylines.filter { $0.count >= 2 }.sorted { area($0) < area($1) }
-            .map { Self.simplify($0, tolerance: simplifyTolerance) }
+        // nối nét liền nhau, rồi luôn chạy tới nét gần nhất – hình bên trong trước, viền ngoài sau
+        let polys = PathOptimizer.join(L.polylines.filter { $0.count >= 2 }
+            .map { Self.simplify($0, tolerance: simplifyTolerance).map(m) })
+        var pos = CGPoint(x: offsetX, y: offsetY)
         let sv = s(L.power)
         out.append(L.constantPower ? "M3 S0" : "M4 S0")
         for _ in 0..<max(1, L.passes) {
-            for poly in polys {
-                let p0 = m(poly[0])
+            for poly in PathOptimizer.order(polys, from: &pos) {
+                let p0 = poly[0]
                 out.append("G0 X\(f(p0.x)) Y\(f(p0.y))" + (L.constantPower ? " S0" : ""))
                 var first = true
-                for p in poly.dropFirst() {
-                    let q = m(p)
+                for q in poly.dropFirst() {
                     if first {
                         out.append("G1 X\(f(q.x)) Y\(f(q.y)) S\(sv) F\(Int(L.speed))"); first = false
                     } else {
@@ -431,11 +436,6 @@ struct GCodeBuilder {
         return pts.indices.filter { keep[$0] }.map { pts[$0] }
     }
 
-    private func area(_ p: [CGPoint]) -> Double {
-        let xs = p.map(\.x), ys = p.map(\.y)
-        return (xs.max()! - xs.min()!) * (ys.max()! - ys.min()!)
-    }
-
     // MARK: Ảnh
 
     private func raster(_ L: LaserLayer) -> [String] {
@@ -457,38 +457,71 @@ struct GCodeBuilder {
             return max(quant, Int((raw / Double(quant)).rounded()) * quant)
         }
         func sValue(_ v: UInt8) -> Int { table[Int(v)] }
+        // các đoạn liên tiếp cùng công suất trong mỗi hàng
+        var rows: [PathOptimizer.Row] = []
+        for r in 0..<h {
+            var runs: [PathOptimizer.Run] = []
+            var c = 0
+            while c < w {
+                let sv = sValue(level[r * w + c])
+                if sv > 0 {
+                    let s0 = c
+                    while c < w && sValue(level[r * w + c]) == sv { c += 1 }
+                    runs.append((a: s0, b: c, s: sv))
+                } else { c += 1 }
+            }
+            if !runs.isEmpty { rows.append(.init(r: r, runs: runs)) }
+        }
+        let motion = PathOptimizer.Motion(step: step, speed: max(1, L.speed) / 60, rapid: rapid / 60, accel: accel, overscan: overscan)
+        let strips = PathOptimizer.strips(rows, motion: motion)
+        let left = R.rect.minX + offsetX
+        func yOf(_ r: Int) -> Double { docHeight - (R.rect.minY + (Double(r) + 0.5) * step) + offsetY }
+
         var out = ["M4 S0", "G1 F\(Int(L.speed))"]
-        var dir = true
         for _ in 0..<max(1, L.passes) {
-            for r in 0..<h {
-                // các đoạn liên tiếp cùng công suất trong hàng: (bắt đầu, kết thúc, S)
-                var runs: [(Int, Int, Int)] = []
-                var c = 0
-                while c < w {
-                    let sv = sValue(level[r * w + c])
-                    if sv > 0 {
-                        let s0 = c
-                        while c < w && sValue(level[r * w + c]) == sv { c += 1 }
-                        runs.append((s0, c, sv))
-                    } else { c += 1 }
+            var todo = Array(strips.indices), pos: CGPoint? = nil
+            while !todo.isEmpty {
+                // dải gần nhất kế tiếp, quét từ đầu gần hơn (trên xuống hoặc dưới lên)
+                var pick = (slot: 0, flip: false, d: Double.infinity)
+                if let pos {
+                    for (slot, i) in todo.enumerated() {
+                        for (row, flip) in [(strips[i].first!, false), (strips[i].last!, true)] {
+                            let xs = L.bidirectional ? [row.a, row.b] : [row.a]
+                            let d = xs.map { hypot(left + Double($0) * step - pos.x, yOf(row.r) - pos.y) }.min()!
+                            if d < pick.d { pick = (slot, flip, d) }
+                        }
+                    }
                 }
-                if runs.isEmpty { continue }
-                let yDoc = R.rect.minY + (Double(r) + 0.5) * step
-                let y = docHeight - yDoc + offsetY
-                // chiều ngược: cộng bù lệch để 2 chiều quét khớp nhau
-                let x0 = R.rect.minX + offsetX + (dir ? 0 : L.scanOffset)
-                if !dir { runs = runs.reversed().map { ($0.1, $0.0, $0.2) } }
-                let startX = x0 + Double(runs[0].0) * step + (dir ? -overscan : overscan)
-                out.append("G0 X\(f(startX)) Y\(f(y))")
-                var lastEnd: Int? = nil
-                for (a, b, sv) in runs {
-                    if a != lastEnd { out.append("G1 X\(f(x0 + Double(a) * step)) S0") }
-                    out.append("G1 X\(f(x0 + Double(b) * step)) S\(sv)")
-                    lastEnd = b
+                let strip = strips[todo.remove(at: pick.slot)]
+                let first = pick.flip ? strip.last! : strip.first!
+                // vào dải từ phía gần hơn; quét 1 chiều thì luôn trái → phải
+                var dir = true
+                if L.bidirectional, let pos {
+                    dir = abs(left + Double(first.a) * step - pos.x) <= abs(left + Double(first.b) * step - pos.x)
                 }
-                let endX = x0 + Double(runs.last!.1) * step + (dir ? overscan : -overscan)
-                out.append("G1 X\(f(endX)) S0")
-                if L.bidirectional { dir.toggle() }
+                for row in pick.flip ? strip.reversed() : strip {
+                    let y = yOf(row.r)
+                    // chiều ngược: cộng bù lệch để 2 chiều quét khớp nhau
+                    let x0 = left + (dir ? 0 : L.scanOffset), sign = dir ? 1.0 : -1.0
+                    let runs: [PathOptimizer.Run] = dir ? row.runs : row.runs.reversed().map { (a: $0.b, b: $0.a, s: $0.s) }
+                    out.append("G0 X\(f(x0 + Double(runs[0].a) * step - sign * overscan)) Y\(f(y))")
+                    var lastEnd: Int? = nil
+                    for (a, b, sv) in runs {
+                        if a != lastEnd {
+                            // khoảng trắng rộng: vượt bằng chạy nhanh (laser tắt), về đúng tốc độ khắc trước khi đốt tiếp
+                            if let e = lastEnd, Double(abs(a - e)) * step >= motion.minGap {
+                                out.append("G0 X\(f(x0 + Double(a) * step - sign * motion.settle)) S0")
+                            }
+                            out.append("G1 X\(f(x0 + Double(a) * step)) S0")
+                        }
+                        out.append("G1 X\(f(x0 + Double(b) * step)) S\(sv)")
+                        lastEnd = b
+                    }
+                    let endX = x0 + Double(runs.last!.b) * step + sign * overscan
+                    out.append("G1 X\(f(endX)) S0")
+                    pos = CGPoint(x: endX, y: y)
+                    if L.bidirectional { dir.toggle() }
+                }
             }
         }
         out.append("M5 S0")

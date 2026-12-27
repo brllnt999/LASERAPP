@@ -473,6 +473,13 @@ final class GrblController: ObservableObject {
             }
             return
         }
+        // tốc độ tối đa / gia tốc trục X: dùng để tính quãng chạy đà và tối ưu đường chạy
+        for (id, key) in [("$110=", "grblRapidX"), ("$120=", "grblAccelX")] where line.hasPrefix(id) {
+            if let v = Double(line.dropFirst(id.count).prefix { $0.isNumber || $0 == "." }), v > 0 {
+                UserDefaults.standard.set(v, forKey: key)
+                append("← \(line)")
+            }
+        }
         if line.hasPrefix("$") && line.contains("=") { return }      // các cài đặt khác của $$: không cần hiện
         if line.hasPrefix("[G54:") {
             append("← \(line)")

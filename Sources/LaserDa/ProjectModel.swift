@@ -196,6 +196,10 @@ final class ProjectModel: ObservableObject {
     var builder: GCodeBuilder {
         var b = GCodeBuilder(docHeight: docHeight, offsetX: offsetX, offsetY: offsetY)
         b.airOn = airCommand; b.airEnabled = airEnabled
+        // tốc độ / gia tốc trục X thật của máy, đọc được ở lần kết nối gần nhất
+        let d = UserDefaults.standard
+        if case let v = d.double(forKey: "grblRapidX"), v >= 500 { b.rapid = v }
+        if case let v = d.double(forKey: "grblAccelX"), v >= 50 { b.accel = v }
         return b
     }
 
