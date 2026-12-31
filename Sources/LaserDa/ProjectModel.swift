@@ -19,7 +19,7 @@ final class ProjectModel: ObservableObject {
     @Published var fileName = "Chưa mở file" { didSet { noteChange() } }
     @Published var notice: String?
     @Published var presets: [MaterialPreset] = []
-    @Published var selectedPresetID: UUID?
+    @Published var selectedPresetID: UUID? { didSet { noteChange() } }
     /// Khí thổi tự động: chỉ dùng được khi bo mạch có cổng Air Assist (vd. bộ nâng cấp Sculpfun cho S9/S10)
     @Published var airEnabled: Bool = UserDefaults.standard.object(forKey: "airEnabled") as? Bool ?? false {
         didSet { UserDefaults.standard.set(airEnabled, forKey: "airEnabled") }
@@ -43,6 +43,7 @@ final class ProjectModel: ObservableObject {
         var docWidth, docHeight: Double
         var fileName: String
         var offsetX, offsetY: Double
+        var presetID: UUID?
     }
 
     /// Tăng mỗi khi lớp / file / lề thay đổi – để hình xem trước chỉ vẽ lại khi cần.
@@ -59,21 +60,21 @@ final class ProjectModel: ObservableObject {
 
     private func snapshot() -> Snapshot {
         Snapshot(layers: layers, docWidth: docWidth, docHeight: docHeight,
-                 fileName: fileName, offsetX: offsetX, offsetY: offsetY)
+                 fileName: fileName, offsetX: offsetX, offsetY: offsetY, presetID: selectedPresetID)
     }
 
     /// So sánh nhanh hai trạng thái (bỏ qua nét/ảnh – chúng không đổi khi sửa thông số).
     private func same(_ a: Snapshot, _ b: Snapshot) -> Bool {
         guard a.docWidth == b.docWidth, a.docHeight == b.docHeight, a.fileName == b.fileName,
-              a.offsetX == b.offsetX, a.offsetY == b.offsetY, a.layers.count == b.layers.count else { return false }
+              a.presetID == b.presetID, a.offsetX == b.offsetX, a.offsetY == b.offsetY, a.layers.count == b.layers.count else { return false }
         return zip(a.layers, b.layers).allSatisfy { x, y in
-            x.id == y.id && x.name == y.name && x.enabled == y.enabled && x.power == y.power && x.speed == y.speed &&
+            x.id == y.id && x.op == y.op && x.name == y.name && x.enabled == y.enabled && x.power == y.power && x.speed == y.speed &&
             x.passes == y.passes && x.minPower == y.minPower && x.grayCurve == y.grayCurve &&
             x.brightness == y.brightness && x.contrast == y.contrast && x.gamma == y.gamma && x.negative == y.negative &&
             x.powerContrast == y.powerContrast && x.whiteClip == y.whiteClip &&
             x.blackPoint == y.blackPoint && x.whitePoint == y.whitePoint &&
             x.localContrast == y.localContrast && x.sharpen == y.sharpen &&
-            x.stitch == y.stitch && x.constantPower == y.constantPower && x.lineMode == y.lineMode && x.strokeWidth == y.strokeWidth && x.fillOutline == y.fillOutline && x.stitchSpacing == y.stitchSpacing && x.stitchSize == y.stitchSize && x.stitchShape == y.stitchShape &&
+            x.stitch == y.stitch && x.constantPower == y.constantPower && x.lineMode == y.lineMode && x.strokeWidth == y.strokeWidth && x.fillOutline == y.fillOutline && x.stitchSpacing == y.stitchSpacing && x.stitchSize == y.stitchSize && x.stitchShape == y.stitchShape && x.stitchPattern == y.stitchPattern && x.stitchRowGap == y.stitchRowGap && x.stitchCorners == y.stitchCorners && x.stitchFlip == y.stitchFlip &&
             x.bidirectional == y.bidirectional && x.scanOffset == y.scanOffset && x.dpi == y.dpi && x.dither == y.dither && x.order == y.order && x.airAssist == y.airAssist
         }
     }
@@ -106,6 +107,7 @@ final class ProjectModel: ObservableObject {
         restoring = true
         layers = s.layers; docWidth = s.docWidth; docHeight = s.docHeight
         fileName = s.fileName; offsetX = s.offsetX; offsetY = s.offsetY
+        if let id = s.presetID, presets.contains(where: { $0.id == id }) { selectedPresetID = id }
         restoring = false
         committed = s
     }
@@ -181,6 +183,8 @@ final class ProjectModel: ObservableObject {
             L.passes = 1; L.dither = .jarvis; L.minPower = 5
             L.grayCurve = LaserLayer.linearCurve(5, L.power)
             L.resetImageAdjust()
+        } else if let p = currentPreset {
+            Self.applyStandard(p, L.op, to: &L)
         } else {
             let d = LaserLayer.defaults(for: L.color)
             L.power = d.power; L.speed = d.speed; L.passes = d.passes
@@ -206,10 +210,12 @@ final class ProjectModel: ObservableObject {
     // MARK: Mở file
 
     func open(url: URL) {
+        importID += 1; importing = nil                  // bỏ lần đổi file đang chờ (nếu có)
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         let ext = url.pathExtension.lowercased()
         do {
+            if VectorImport.extensions.contains(ext) { importVector(url); return }
             if ext == "svg" { try openSVG(url) } else { try openImage(url) }
             fileName = url.lastPathComponent
         } catch {
@@ -217,28 +223,80 @@ final class ProjectModel: ObservableObject {
         }
     }
 
-    private func openSVG(_ url: URL) throws {
-        let doc = try SVGParser.parse(url: url)
+    /// Đang đổi file (EPS, CDR… mất vài giây).
+    @Published private(set) var importing: String?
+    private var importID = 0
+
+    /// Đọc ở luồng nền để không khựng app khi máy đang chạy.
+    private func importVector(_ url: URL) {
+        importID += 1
+        let id = importID
+        importing = url.lastPathComponent
+        Task {
+            let r = await Task.detached(priority: .userInitiated) { () -> Result<SVGDocument, Error> in
+                let access = url.startAccessingSecurityScopedResource()
+                defer { if access { url.stopAccessingSecurityScopedResource() } }
+                return Result { try VectorImport.load(url: url) }
+            }.value
+            guard id == importID else { return }       // đã mở file khác trong lúc chờ
+            importing = nil
+            switch r {
+            case .success(var doc):
+                if max(doc.widthMM, doc.heightMM) < 25 {
+                    doc.notes.append(String(format: "Hình khá nhỏ (%.1f × %.1f mm). Sửa ở ô Kích thước trên danh sách lớp.", doc.widthMM, doc.heightMM))
+                }
+                show(doc); fileName = url.lastPathComponent
+            case .failure(let e): notice = e.localizedDescription
+            }
+        }
+    }
+
+    /// Phóng / thu cả thiết kế để bề ngang hoặc chiều cao đạt số mm mong muốn. Cỡ lỗ khâu không đổi, số lỗ tự tính lại.
+    func scaleDesign(by k: Double) {
+        guard k.isFinite, k > 0.0001, abs(k - 1) > 1e-6 else { return }
+        var all = layers
+        for i in all.indices {
+            all[i].polylines = all[i].polylines.map { $0.map { CGPoint(x: $0.x * k, y: $0.y * k) } }
+            if let r = all[i].raster {
+                all[i].raster = RasterItem(image: r.image, rect: r.rect.applying(CGAffineTransform(scaleX: k, y: k)))
+            }
+        }
+        docWidth *= k; docHeight *= k
+        layers = all
+    }
+
+    private func openSVG(_ url: URL) throws { show(try SVGParser.parse(url: url)) }
+
+    /// Đưa tài liệu đã đọc thành các lớp.
+    private func show(_ doc: SVGDocument) {
         var out: [LaserLayer] = []
         for (k, r) in doc.rasters.enumerated() {
             let p = currentPreset
             out.append(LaserLayer(name: "Khắc ảnh \(k + 1)", color: "IMAGE", kind: .image,
                                   power: p?.imagePower ?? 30, speed: p?.imageSpeed ?? 3500, passes: 1,
-                                  raster: r, dpi: p?.imageDPI ?? 254, order: k, airAssist: false))
+                                  raster: r, dpi: p?.imageDPI ?? 254, order: k, airAssist: false, op: .image))
         }
         for s in doc.shapes {
             let d = LaserLayer.defaults(for: s.color)
+            // mảng tô màu thường → Khắc mảng; màu quy ước (đỏ, xanh…) vẫn theo nét
+            if s.filled, LaserOp.forColor(s.color) == .engrave {
+                out.append(LaserLayer(name: s.color == "#000000" ? "Khắc mảng" : "Mảng \(s.color)", color: s.color, kind: .line,
+                                      power: d.power, speed: d.speed, passes: d.passes, polylines: s.polylines,
+                                      order: LaserOp.fill.order, airAssist: false, lineMode: .fill, op: .fill))
+                continue
+            }
             out.append(LaserLayer(name: d.name, color: s.color, kind: .line, enabled: d.enabled,
                                   power: d.power, speed: d.speed, passes: d.passes,
                                   polylines: s.polylines, order: d.order,
                                   airAssist: d.name == "Cắt" || d.name.hasPrefix("Hằn") || d.name.hasPrefix("Đục"),
-                                  stitch: d.name.hasPrefix("Đục")))
+                                  stitch: d.name.hasPrefix("Đục"), op: .forColor(s.color)))
         }
         layers = out
         docWidth = doc.widthMM; docHeight = doc.heightMM
         if let p = currentPreset { apply(p) }
         var msg = "Đã đọc \(doc.shapes.count) màu nét, \(doc.rasters.count) ảnh."
         if doc.skippedText > 0 { msg += " Bỏ qua \(doc.skippedText) chữ (đổi chữ sang đường cong trước khi khắc)." }
+        for n in doc.notes { msg += "\n" + n }
         notice = msg
     }
 
@@ -253,7 +311,7 @@ final class ProjectModel: ObservableObject {
         layers = [LaserLayer(name: "Khắc ảnh", color: "IMAGE", kind: .image,
                              power: p?.imagePower ?? 30, speed: p?.imageSpeed ?? 3500, passes: 1,
                              raster: RasterItem(image: img, rect: CGRect(x: 0, y: 0, width: w, height: h)),
-                             dpi: p?.imageDPI ?? 254, airAssist: false)]
+                             dpi: p?.imageDPI ?? 254, airAssist: false, op: .image)]
         docWidth = w; docHeight = h
         notice = String(format: "Ảnh %.1f × %.1f mm (theo %.0f dpi trong file).", w, h, dpi)
     }
@@ -262,12 +320,77 @@ final class ProjectModel: ObservableObject {
 
     var currentPreset: MaterialPreset? { presets.first { $0.id == selectedPresetID } }
 
+    /// Chọn vật liệu = áp luôn thông số chuẩn cho mọi lớp (hoàn tác được).
+    func selectMaterial(_ id: UUID) {
+        guard let p = presets.first(where: { $0.id == id }) else { return }
+        selectedPresetID = id
+        apply(p)
+    }
+
+    /// Vật liệu trong một nhóm: có sẵn trước (mỏng → dày theo số mm trong tên), tự lưu sau.
+    func materials(in g: MaterialGroup) -> [MaterialPreset] {
+        let rank = Dictionary(MaterialPreset.builtIn.enumerated().map { ($1.name, $0) }, uniquingKeysWith: { a, _ in a })
+        func key(_ e: (offset: Int, element: MaterialPreset)) -> (Double, Int) {
+            guard let r = rank[e.element.name] else { return (1000, e.offset) }
+            let mm = e.element.name.split(whereSeparator: { !$0.isNumber && $0 != "." }).first.flatMap { Double($0) }
+            return (mm ?? 999, r)
+        }
+        return presets.enumerated().filter { $0.element.materialGroup == g }
+            .sorted { key($0) < key($1) }
+            .map(\.element)
+    }
+
+    /// Đặt lớp nét về đúng thông số chuẩn của vật liệu cho một kiểu gia công.
+    static func applyStandard(_ p: MaterialPreset, _ op: LaserOp, to L: inout LaserLayer) {
+        let s = p.standard(op), wasOff = L.power == 0
+        L.op = op
+        L.power = s.power; L.speed = s.speed; L.passes = s.passes
+        L.stitch = op == .stitch
+        if op == .fill { L.lineMode = .fill; L.dpi = p.imageDPI }
+        else if op != .engrave || L.lineMode == .fill { L.lineMode = .line }   // Khắc nét được giữ "Nét dày"
+        // vật liệu không cắt / hằn được (kim loại) có công suất 0 → tắt lớp; đổi sang vật liệu khác thì bật lại
+        if s.power == 0 { L.enabled = false } else if wasOff && op != .guide { L.enabled = true }
+    }
+
+    /// Đổi kiểu gia công của một lớp.
+    func setOp(_ id: UUID, _ op: LaserOp) {
+        guard let i = layers.firstIndex(where: { $0.id == id }), layers[i].kind == .line, layers[i].op != op else { return }
+        var L = layers[i]
+        L.enabled = op != .guide
+        Self.applyStandard(currentPreset ?? MaterialPreset.builtIn[0], op, to: &L)
+        L.order = op.order
+        L.airAssist = op == .cut || op == .stitch || op == .score
+        layers[i] = L
+    }
+
+    /// Lớp đang dùng đúng thông số chuẩn của vật liệu?
+    func isStandard(_ L: LaserLayer) -> Bool {
+        guard let s = currentPreset?.standard(L.op) else { return false }
+        return L.power == s.power && L.speed == s.speed && L.passes == s.passes
+    }
+
+    /// Đã thử đạt trên máy: ghi thông số của lớp thành chuẩn của vật liệu đang chọn.
+    func saveLayerAsStandard(_ L: LaserLayer) {
+        guard let i = presets.firstIndex(where: { $0.id == selectedPresetID }), L.op != .guide else { return }
+        if L.kind == .image { Self.copyImageSettings(from: L, to: &presets[i]) }
+        presets[i].setStandard(L.op, power: L.power, speed: L.speed, passes: L.passes)
+        presets[i].testedOps = Array(Set(presets[i].testedOps ?? []).union([L.op.paramKey])).sorted()
+        savePresets()
+    }
+
+    /// Bỏ số đã lưu, trả vật liệu có sẵn về số khởi điểm của app rồi áp lại.
+    func restoreFactory() {
+        guard let i = presets.firstIndex(where: { $0.id == selectedPresetID }), var f = presets[i].factory else { return }
+        f.id = presets[i].id
+        presets[i] = f
+        savePresets()
+        apply(f)
+    }
+
     func apply(_ p: MaterialPreset) {
         for i in layers.indices {
-            if layers[i].kind == .line && layers[i].stitch {
-                // đục lỗ may = cắt xuyên: dùng thông số cắt của vật liệu
-                layers[i].power = p.cutPower; layers[i].speed = p.cutSpeed; layers[i].passes = p.cutPasses
-                if p.cutPower == 0 { layers[i].enabled = false }
+            if layers[i].kind == .line {
+                if layers[i].op != .guide { Self.applyStandard(p, layers[i].op, to: &layers[i]) }
                 continue
             }
             switch (layers[i].kind, layers[i].color.uppercased()) {
@@ -287,23 +410,16 @@ final class ProjectModel: ObservableObject {
                 if let v = p.imageWhitePoint { layers[i].whitePoint = v }
                 if let v = p.imageLocalContrast { layers[i].localContrast = v }
                 if let v = p.imageSharpen { layers[i].sharpen = v }
-            case (.line, "#FF0000"), (.line, "#E00000"):
-                layers[i].power = p.cutPower; layers[i].speed = p.cutSpeed; layers[i].passes = p.cutPasses
-            case (.line, "#0000FF"), (.line, "#0050FF"):
-                layers[i].power = p.scorePower; layers[i].speed = p.scoreSpeed
-            case (.line, "#000000"), (.line, "#333333"):
-                layers[i].power = p.linePower; layers[i].speed = p.lineSpeed
             default: break
             }
-            // preset kim loại đặt công suất 0 cho Cắt/Hằn → tắt hẳn lớp đó
-            if layers[i].kind == .line && layers[i].power == 0 { layers[i].enabled = false }
+            layers[i].passes = p.standard(.image).passes
         }
     }
 
     /// Lưu thông số hiện tại của các lớp thành preset mới.
     func saveCurrentAsPreset(name: String) {
-        func find(_ colors: [String]) -> LaserLayer? { layers.first { $0.kind == .line && colors.contains($0.color.uppercased()) } }
-        let cut = find(["#FF0000", "#E00000"]), score = find(["#0000FF", "#0050FF"]), line = find(["#000000", "#333333"])
+        func find(_ ops: LaserOp...) -> LaserLayer? { layers.first { $0.kind == .line && $0.enabled && ops.contains($0.op) } }
+        let cut = find(.cut) ?? find(.stitch), score = find(.score), line = find(.engrave)
         let img = layers.first { $0.kind == .image }
         let base = currentPreset ?? MaterialPreset.builtIn[0]
         var p = MaterialPreset(name: name,
@@ -313,6 +429,12 @@ final class ProjectModel: ObservableObject {
                                linePower: line?.power ?? base.linePower, lineSpeed: line?.speed ?? base.lineSpeed,
                                imagePower: img?.power ?? base.imagePower, imageSpeed: img?.speed ?? base.imageSpeed,
                                imageDPI: img?.dpi ?? base.imageDPI)
+        let fill = find(.fill), f = base.standard(.fill)
+        p.setStandard(.fill, power: fill?.power ?? f.power, speed: fill?.speed ?? f.speed, passes: fill?.passes ?? f.passes)
+        for (op, L) in [(LaserOp.score, score), (.engrave, line), (.image, img)] {
+            p.extraPasses?[op.paramKey] = L?.passes ?? base.standard(op).passes
+        }
+        p.group = base.materialGroup.rawValue
         if let img { Self.copyImageSettings(from: img, to: &p) }
         presets.append(p); selectedPresetID = p.id
         savePresets()

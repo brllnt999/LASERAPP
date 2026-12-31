@@ -21,6 +21,11 @@ open LASERAPP.app
 Kéo `LASERAPP.app` vào thư mục **Applications** để dùng lâu dài.
 Lần đầu mở nếu macOS chặn: **chuột phải vào app → Open → Open**.
 
+**Icon:** hình gốc ở `Tools/icon/hinh-goc.png`, huy hiệu chữ H do script thêm. Đổi hình thì chạy lại rồi build:
+```bash
+swift Tools/icon/tao-icon.swift Tools/icon/hinh-goc.png Tools/icon/AppIcon.icns
+```
+
 ## 3. Kết nối máy
 1. Cắm USB, bật nguồn máy S10.
 2. Chọn cổng có chữ **usbserial** hoặc **wch** → **Kết nối**.
@@ -28,7 +33,7 @@ Lần đầu mở nếu macOS chặn: **chuột phải vào app → Open → Ope
 3. Trạng thái **Alarm** → bấm **Mở khoá ($X)**.
 
 ## 4. Chạy một job
-1. **Mở SVG / ảnh** – app tự tách lớp theo màu nét:
+1. **Mở file** (SVG, EPS, AI, PDF, DXF, PLT, CDR… hoặc ảnh, xem mục 4a) – app tự tách lớp theo màu nét:
 
    | Màu trong file | Lớp | Mặc định |
    |---|---|---|
@@ -39,16 +44,33 @@ Lần đầu mở nếu macOS chặn: **chuột phải vào app → Open → Ope
    | Xanh lá `#00E000` | Căn chỉnh | **tắt** |
 
    - **Sửa:** ↶ Hoàn tác (⌘Z) / ↷ Làm lại (⇧⌘Z) và 🗑 Đóng file ở đầu cột *Lớp gia công*. Nút ⋯ hoặc chuột phải vào lớp: lên/xuống, nhân đôi, khôi phục thông số mặc định, xoá lớp. Mọi thay đổi lớp, lề, mở file đều hoàn tác được (tối đa 50 bước).
-2. Chọn **preset vật liệu** → **Áp dụng** (hoặc chỉnh tay từng lớp: công suất, tốc độ, số lần, thứ tự).
-3. Di chuyển đầu laser tới góc dưới-trái tấm da → **Đặt gốc tại đầu laser**.
-   Ô *Lề từ gốc tới thiết kế* = khoảng cách từ gốc tới góc dưới-trái thiết kế (mặc định 0 / 0 mm). Mục *Đặt gốc X0 Y0* hướng dẫn từng bước; phím ← ↑ → ↓ di chuyển đầu laser, giữ Shift = 0.1 mm.
-   - **Bật laser nhẹ (quan sát)** – phím tắt **L**: chấm laser 0.5–3 % để thấy vị trí trên bàn, tự tắt sau 60 giây (Esc / DỪNG tắt ngay). Đeo kính bảo hộ.
-   - **Reset X0 Y0 về góc trước-trái bàn**: xoá gốc đã đặt, đưa đầu laser (tắt) về chỗ lúc bật máy.
+2. Ở đầu cột phải chọn **Vật liệu**: nhóm (Da / Giấy / Gỗ / Khác) rồi loại. Chọn xong là app áp ngay số chuẩn cho mọi lớp. Cần thì đổi **Kiểu** của từng lớp (xem mục 5).
+3. Di chuyển đầu laser tới góc dưới-trái tấm da → **Đặt gốc tại đây**.
+   Ô *Lề từ gốc* (trong mục *Lề và gốc khác*) = khoảng cách từ gốc tới góc dưới-trái thiết kế (mặc định 0 / 0 mm). Mục *Hướng dẫn 5 bước* có đủ các bước đặt gốc; phím ← ↑ → ↓ di chuyển đầu laser, giữ Shift = 0.1 mm.
+   - **Laser nhẹ** – phím tắt **L**: chấm laser 0.5–3 % để thấy vị trí trên bàn, tự tắt sau 60 giây (Esc / DỪNG tắt ngay). Đeo kính bảo hộ.
+   - **Về góc trước-trái bàn** (trong *Lề và gốc khác*): xoá gốc đã đặt, đưa đầu laser (tắt) về chỗ lúc bật máy.
+   - Các mục *Hướng dẫn 5 bước*, *Lề và gốc khác*, *Khí thổi* bấm để mở / đóng, app nhớ trạng thái. Lề khác 0 và lỗi khí thổi vẫn hiện khi mục đang đóng.
 4. Lấy nét bằng cột lấy nét của máy.
 5. **Khung** – laser 1 % chạy viền bao để kiểm tra vị trí.
 6. **Bắt đầu** → xác nhận an toàn. Có **Tạm dừng / Tiếp tục**; **DỪNG** (hoặc `Esc`) reset GRBL và tắt laser ngay.
 
 Có thể **xuất G-code** (nút ⇪) để chạy bằng phần mềm khác.
+
+## 4a. Định dạng file đọc được
+
+| Định dạng | Cách đọc | Cần cài thêm |
+|---|---|---|
+| SVG, SVGZ | đọc thẳng (kể cả màu theo lớp CSS của Illustrator) | không |
+| PDF, AI (lưu có "PDF compatible") | đọc thẳng trang 1 | không; PDF còn chữ thì cần Ghostscript để đổi chữ thành nét |
+| DXF (dạng ASCII) | đọc thẳng: line, polyline, circle, arc, ellipse, spline, khối | không |
+| PLT, HPGL | đọc thẳng | không |
+| EPS, PS, AI đời cũ | Ghostscript đổi sang PDF | Inkscape (có kèm Ghostscript) hoặc Ghostscript |
+| CDR, EMF, WMF | Inkscape đổi sang PDF | Inkscape |
+
+- Màu gần đỏ / xanh dương / tím hồng / xanh lá / đen được đưa về đúng màu quy ước ở mục 5. Hơn 6 màu khác thì gộp thành đen.
+- Ngoài SVG, hình **chỉ tô màu, không viền** mở ra thành lớp **Khắc mảng**; muốn cắt theo viền thì đổi Kiểu sang Cắt đứt. Mảng trắng và nền kín trang được bỏ.
+- File tải trên mạng thường có cỡ rất nhỏ: sửa ô **Kích thước** trên danh sách lớp, cả hình phóng / thu theo tỉ lệ.
+- Chưa đọc: DWG (lưu lại thành DXF), DXF nhị phân, HATCH và chữ trong DXF, PLT nén (PE), mảng chuyển màu. Hình bị mặt nạ (clip) che được giữ nguyên cả hình, app có báo.
 
 ## 4b. Tạm dừng & chạy tiếp sau sự cố
 - **Tạm dừng / Tiếp tục**: nút cam/xanh trên thanh công cụ hoặc phím **Space**. Máy hãm êm, laser tắt, giữ nguyên vị trí.
@@ -57,13 +79,44 @@ Có thể **xuất G-code** (nút ⇪) để chạy bằng phần mềm khác.
   - App lùi 30 dòng (phần có thể còn trong bộ đệm máy), đầu laser tắt chạy tới đúng điểm đó, rồi đốt tiếp với công suất / tốc độ cũ. Có thể sửa số dòng.
   - **Đặt lại gốc X0 Y0 như lúc chạy job cũ**: nếu máy đã tắt/bật lại, phải bật máy khi đầu laser ở đúng chỗ như lần trước (góc trước-trái) và không xê dịch vật liệu.
 
-## 5. Preset vật liệu
-- Có sẵn:
-  - **Da**: 0.6–0.8 mm, 1.0–1.2 mm, 1.5–2.0 mm
-  - **Giấy**: kraft / giấy màu 0.2 mm, giấy bìa / carton 1–2 mm, bìa cứng
-  - **Gỗ**: basswood 3 mm, ván ép 3 mm, MDF 3 mm, gỗ thông / gỗ tự nhiên
-- Đây là số **khởi điểm** cho laser diode 10 W – mỗi loại vật liệu cháy khác nhau, hãy chạy **Bảng thử vật liệu** trước.
-- **Lưu thành preset…** lưu thông số các lớp đang chỉnh.
+## 5. Quy chuẩn vật liệu và kiểu gia công
+Mỗi lớp thuộc đúng một **kiểu**. Vật liệu + kiểu → công suất, tốc độ, số lần.
+
+| Kiểu | Màu nét trong SVG | Dùng để |
+|---|---|---|
+| Khắc ảnh | ảnh PNG / JPG | Khắc ảnh, đậm nhạt theo ảnh |
+| Khắc mảng | (chọn trong lớp) | Tô kín bên trong hình khép kín |
+| Khắc nét | Đen `#000000` và các màu khác | Vẽ nét lên bề mặt |
+| Hằn gấp | Xanh dương `#0000FF` | Đốt nông để gấp, kẻ dấu |
+| Đục lỗ khâu | Tím `#FF00FF` | Tự chia nét thành lỗ cách đều; dùng số của Cắt đứt |
+| Cắt đứt | Đỏ `#FF0000` | Cắt xuyên |
+| Không chạy | Xanh lá `#00E000` | Chỉ để căn hình |
+
+Thứ tự chạy đúng như bảng: khắc trước, cắt đứt sau cùng.
+
+Số khởi điểm (công suất % / tốc độ mm/phút, thêm × số lần nếu hơn 1), laser diode 10 W:
+
+| Vật liệu | Cắt đứt / lỗ khâu | Hằn gấp | Khắc nét | Khắc mảng | Khắc ảnh |
+|---|---|---|---|---|---|
+| Da mỏng 0.4–0.5 mm | 85 / 1200 | 14 / 3000 | 16 / 2200 | 16 / 3500 | 25 / 3500 |
+| Da bò lạng 0.6–0.8 mm | 95 / 900 | 18 / 3000 | 20 / 2000 | 20 / 3500 | 30 / 3500 |
+| Da 1.0–1.2 mm | 100 / 550 × 2 | 20 / 3000 | 22 / 2000 | 22 / 3500 | 32 / 3500 |
+| Da 1.5–2.0 mm | 100 / 350 × 3 | 22 / 2500 | 25 / 1800 | 25 / 3000 | 35 / 3000 |
+| Giấy rô ki 0.2–0.3 mm | 80 / 1500 | 10 / 4000 | 12 / 4000 | 12 / 5000 | 15 / 5000 |
+| Giấy kraft / giấy màu 0.2 mm | 60 / 2500 | 8 / 4000 | 12 / 4000 | 10 / 5000 | 15 / 5000 |
+| Giấy bìa / carton 1–2 mm | 100 / 700 | 12 / 3500 | 18 / 3000 | 16 / 4500 | 22 / 4500 |
+| Bìa cứng (cắt thử) | 80 / 800 | 10 / 3000 | 12 / 2500 | 15 / 4000 | 20 / 4000 |
+| Gỗ basswood (bồ đề) 3 mm | 100 / 300 × 2 | 25 / 3000 | 40 / 3000 | 35 / 3500 | 35 / 3500 |
+| Ván ép (plywood) 3 mm | 100 / 280 × 3 | 25 / 3000 | 40 / 3000 | 35 / 3500 | 35 / 3500 |
+| MDF 3 mm | 100 / 220 × 3 | 25 / 3000 | 35 / 3000 | 30 / 3500 | 30 / 3500 |
+| Gỗ thông / gỗ tự nhiên (chỉ khắc) | 100 / 250 × 3 | 25 / 3000 | 40 / 3000 | 35 / 3000 | 35 / 3000 |
+| Nhôm anod hoá (chỉ khắc, không cắt) | không | không | 90 / 1500 | 90 / 1500 | 90 / 1500 |
+| Inox + thuốc đánh dấu (chỉ khắc) | không | không | 100 / 600 | 100 / 800 | 100 / 800 |
+
+- **Đây là số khởi điểm, chưa phải số đã thử.** Lớp ghi *Chưa thử* cho tới khi bạn thử đạt trên máy.
+- Quy trình cho vật liệu mới: chọn vật liệu gần nhất → **Thử vật liệu này…** (khoảng thử điền sẵn quanh số chuẩn) → nhập ô đẹp nhất vào **Tinh chỉnh** của lớp → **Thử đạt – lưu làm chuẩn**. Lớp chuyển thành *Đã thử*, lần sau dùng đúng số đó.
+- *Đã chỉnh* = số đang dùng khác chuẩn. **Về số chuẩn** để trả lại.
+- Nút ⋯ cạnh Vật liệu: áp lại số chuẩn, lưu thành vật liệu mới, trả về số khởi điểm của app, xoá vật liệu tự lưu.
 - File lưu tại `~/Library/Application Support/LaserDa/presets.json` (giữ tên thư mục cũ LaserDa để không mất preset).
 
 ## 5b. Khắc ảnh thang xám
@@ -88,7 +141,7 @@ Có thể **xuất G-code** (nút ⇪) để chạy bằng phần mềm khác.
   - Tất cả lưu vào preset cùng các chỉnh ảnh khác. Dải thử 10 mức luôn khắc theo bảng 5 mức gốc.
 
 ## 6. Bảng thử vật liệu
-Cột bên trái → **Tạo bảng thử công suất / tốc độ…**: chọn khắc hoặc cắt, khoảng công suất, khoảng tốc độ, số hàng/cột.
+Cột phải, dưới Vật liệu → **Thử vật liệu này…**: chọn khắc hoặc cắt, khoảng công suất, khoảng tốc độ, số hàng/cột.
 App chạy lưới ô vuông tại vị trí *Vị trí thiết kế trên bàn*. Cột trái → phải = công suất tăng; hàng dưới → trên = tốc độ tăng;
 vạch chữ L đánh dấu góc gốc. Chọn ô đẹp nhất rồi nhập vào lớp / lưu preset.
 
@@ -109,6 +162,7 @@ Luôn bật khí thổi khi cắt gỗ, để sẵn bình chữa cháy và khôn
 | `PathOptimizer.swift` | Tối ưu đường chạy |
 | `MainWindow.swift` | Ẩn / hiện lại cửa sổ |
 | `GrblController.swift` | Giao tiếp GRBL: trạng thái `?`, jog, khung, tạm dừng `!`, tiếp `~`, dừng `Ctrl-X` |
+| `VectorImport.swift` | Đọc PDF / AI / EPS / DXF / PLT / CDR, đưa về cùng dạng với SVG |
 | `SVGParser.swift` | Đọc SVG: path/rect/circle/ellipse/line/polyline/polygon, transform, ảnh base64 |
 | `Job.swift` | Lớp, preset, sinh G-code (nét, lỗ may, khắc phủ, khắc ảnh) |
 | `ProjectModel.swift` | Mở file, áp preset, lưu preset, xuất G-code |
@@ -120,11 +174,32 @@ Mở sẵn một file khi chạy app: `open LASERAPP.app --args /đường/dẫn
 
 **Đo khoảng cách**: bấm nút **Đo** dưới khung bàn rồi kéo chuột (hoặc giữ ⌥ rồi kéo bất cứ lúc nào). Hai đầu tự bắt dính vào điểm của thiết kế (đỉnh nét, góc ảnh, tâm lỗ may, gốc X0 Y0); giữ ⇧ để đo thẳng ngang / dọc / 45°. Hiện khoảng cách, ΔX, ΔY, góc.
 
-**Đục lỗ may**: lớp nét bật **Đục lỗ may** → laser cắt xuyên từng lỗ cách đều dọc đường thay cho đường liền. Chỉnh bước lỗ (có sẵn bước của bộ đục 2.7 / 3 / 3.38 / 3.85 / 4 mm), cỡ lỗ, kiểu tròn hoặc xiên 45°. Lỗ bắt đầu từ điểm cao nhất của đường và chia đều chu vi → mặt trước và mặt sau (đối xứng gương) trùng lỗ khi úp vào nhau. Nét màu tím `#FF00FF` trong SVG tự thành lớp "Đục lỗ may"; Áp dụng preset sẽ dùng thông số Cắt cho lớp này.
+**Đục lỗ khâu**: chọn Kiểu *Đục lỗ khâu* (hoặc vẽ nét màu tím `#FF00FF`) → laser cắt từng lỗ cách đều dọc nét. Có ô xem trước mũi chỉ ngay trong lớp.
 
-**Kiểu chạy của lớp nét** (menu "Kiểu chạy" trong mỗi lớp nét):
+| Đường khâu | Dùng cho |
+|---|---|
+| Một hàng | Khâu yên ngựa, khâu luồn: hầu hết đường may |
+| Hai hàng | Hai đường song song: quai, đai, chỗ chịu lực |
+| Chữ X | Hai hàng lỗ thẳng nhau, chỉ bắt chéo; cũng dùng cho khâu kiểu bóng chày |
+| Zíc zắc | Hai hàng lỗ so le nửa bước |
+
+| Hình lỗ | Đặc điểm |
+|---|---|
+| Tròn | Dễ xỏ kim, mũi chỉ nằm thẳng |
+| Xiên ⟋ ⟍ | Vạch 45° như bộ đục kiểu Pháp |
+| Thoi ⟋ ⟍ | Thoi xiên 45° như bộ đục kiểu Nhật |
+| Khe dọc | Khe nằm theo đường may |
+| Khe ngang | Khe vuông góc đường may, luồn dây da hoặc vắt mép |
+
+- **Hai hàng cách**: nét trong file nằm giữa hai hàng, nên chừa đủ mép da ở cả hai bên.
+- **Luôn có lỗ ở góc**: chia đều riêng từng cạnh để góc vuông / góc nhọn nào cũng có lỗ.
+- Mặt sau lật gương vẫn trùng tâm lỗ với mặt trước. Lỗ xiên / thoi: mặt sau chọn hướng ngược lại. Zíc zắc bị so le (thường ở nét thẳng đứng, hở): bật *Đổi bên bắt đầu* ở một mặt.
+- App cảnh báo khi phần da giữa hai lỗ còn dưới 0.8 mm.
+- Bước chuẩn có sẵn: 2.7 / 3 / 3.38 / 3.85 / 4 / 5 mm. Lớp này dùng số Cắt đứt của vật liệu.
+
+**Cách chạy của lớp nét** (chọn ở menu "Kiểu" của lớp; Nét dày nằm trong Tinh chỉnh của Khắc nét):
 - **Đường** – chạy theo nét như trước (cắt, hằn, vẽ nét).
-- **Khắc phủ** – quét kín bên trong các hình khép kín (quy tắc chẵn-lẻ: hình trong hình thì để trống), như Fill của LightBurn.
+- **Khắc mảng** (khắc phủ) – quét kín bên trong các hình khép kín (quy tắc chẵn-lẻ: hình trong hình thì để trống), như Fill của LightBurn.
 - **Nét dày** – quét một dải rộng (chỉnh bề rộng, mm) dọc theo mỗi nét, cả nét hở → nét đậm, rõ.
 - **Đục lỗ may** – xem phần trên.
 Khắc phủ / Nét dày dùng bộ khắc ảnh: khoảng dòng theo dpi, chạy đà tự tính, khắc 2 chiều, bù lệch; có thể chạy thêm đường viền sau khi phủ cho mép sắc.

@@ -22,6 +22,7 @@ struct Affine {
 struct VectorShape {
     var color: String
     var polylines: [[CGPoint]]
+    var filled = false        // chỉ có mảng tô, không có nét viền (file PDF, EPS…)
 }
 
 /// Ảnh nhúng trong SVG (để khắc), vị trí/kích thước theo mm.
@@ -36,6 +37,7 @@ struct SVGDocument {
     var shapes: [VectorShape]
     var rasters: [RasterItem]
     var skippedText: Int
+    var notes: [String] = []  // điều người dùng cần biết khi mở file
 }
 
 enum SVGError: LocalizedError {
@@ -53,6 +55,8 @@ final class SVGParser: NSObject, XMLParserDelegate {
     private var rasters: [RasterItem] = []
     private var skippedText = 0
     private var inDefs = 0
+    private var skippedUse = 0
+    private var css: [String: [String: String]] = [:], cssText: String?   // lớp CSS (Illustrator xuất SVG kiểu này)
     private let tol: Double   // sai số làm phẳng đường cong (mm)
 
     init(tolerance: Double = 0.05) { tol = tolerance }
@@ -69,7 +73,8 @@ final class SVGParser: NSObject, XMLParserDelegate {
         guard xml.parse() else { throw SVGError.unreadable }
         let shapes = p.colorOrder.map { VectorShape(color: $0, polylines: p.byColor[$0] ?? []) }
         return SVGDocument(widthMM: p.widthMM, heightMM: p.heightMM, shapes: shapes,
-                           rasters: p.rasters, skippedText: p.skippedText)
+                           rasters: p.rasters, skippedText: p.skippedText,
+                           notes: p.skippedUse > 0 ? ["Bỏ qua \(p.skippedUse) hình nhân bản (use) – tách bản sao trước khi xuất SVG."] : [])
     }
 
     // MARK: XMLParserDelegate
@@ -79,7 +84,10 @@ final class SVGParser: NSObject, XMLParserDelegate {
         let el = name.split(separator: ":").last.map(String.init) ?? name
         let parent = stack.last!
         var ctx = parent
-        let style = Self.parseStyle(a["style"])
+        if el == "style" { cssText = "" }
+        var style: [String: String] = [:]
+        if !css.isEmpty { for c in (a["class"] ?? "").split(separator: " ") { style.merge(css[String(c)] ?? [:]) { $1 } } }
+        style.merge(Self.parseStyle(a["style"])) { $1 }
         if let s = style["stroke"] ?? a["stroke"] { ctx.stroke = s }
         if let f = style["fill"] ?? a["fill"] { ctx.fill = f }
         if (style["display"] ?? a["display"]) == "none" || (style["visibility"] ?? a["visibility"]) == "hidden" {
@@ -117,6 +125,7 @@ final class SVGParser: NSObject, XMLParserDelegate {
             add([pts], ctx)
         case "image": addImage(a, ctx)
         case "text": skippedText += 1
+        case "use": skippedUse += 1
         default: break
         }
     }
@@ -127,6 +136,24 @@ final class SVGParser: NSObject, XMLParserDelegate {
             inDefs = max(0, inDefs - 1)
         }
         if stack.count > 1 { stack.removeLast() }
+        if el == "style", let t = cssText { readCSS(t); cssText = nil }
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters s: String) { cssText?.append(s) }
+    func parser(_ parser: XMLParser, foundCDATA d: Data) { cssText?.append(String(decoding: d, as: UTF8.self)) }
+
+    /// Chỉ đọc bộ chọn theo lớp: `.a { … }`, `.a, .b { … }`.
+    private func readCSS(_ t: String) {
+        let clean = t.replacingOccurrences(of: "/\\*[\\s\\S]*?\\*/", with: "", options: .regularExpression)
+        for rule in clean.split(separator: "}") {
+            let p = rule.split(separator: "{", maxSplits: 1)
+            guard p.count == 2 else { continue }
+            for sel in p[0].split(separator: ",") {
+                let s = sel.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard s.hasPrefix("."), !s.contains(" ") else { continue }
+                css[String(s.dropFirst()), default: [:]].merge(Self.parseStyle(String(p[1]))) { $1 }
+            }
+        }
     }
 
     // MARK: Gốc toạ độ / đơn vị
@@ -160,8 +187,8 @@ final class SVGParser: NSObject, XMLParserDelegate {
     // MARK: Thêm hình
 
     private func colorKey(_ ctx: Ctx) -> String {
-        if let s = ctx.stroke, s != "none" { return Self.normalizeColor(s) }
-        if let f = ctx.fill, f != "none" { return Self.normalizeColor(f) }
+        if let s = ctx.stroke, s != "none" { return VectorImport.snap(Self.normalizeColor(s)) }
+        if let f = ctx.fill, f != "none" { return VectorImport.snap(Self.normalizeColor(f)) }
         return "#000000"
     }
 
@@ -238,7 +265,7 @@ final class SVGParser: NSObject, XMLParserDelegate {
     static func parseStyle(_ s: String?) -> [String: String] {
         var out: [String: String] = [:]
         for part in (s ?? "").split(separator: ";") {
-            let kv = part.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            let kv = part.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             if kv.count == 2 { out[kv[0]] = kv[1] }
         }
         return out

@@ -10,12 +10,127 @@ enum LineMode: String, Codable, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+/// Kiểu gia công chuẩn. Mỗi lớp thuộc đúng một kiểu; vật liệu + kiểu → công suất, tốc độ, số lần.
+enum LaserOp: String, Codable, CaseIterable, Identifiable {
+    case cut = "Cắt đứt", stitch = "Đục lỗ khâu", score = "Hằn gấp"
+    case engrave = "Khắc nét", fill = "Khắc mảng", image = "Khắc ảnh", guide = "Không chạy"
+    var id: String { rawValue }
+
+    /// Các kiểu chọn được cho lớp nét (ảnh luôn là "Khắc ảnh").
+    static let lineOps: [LaserOp] = [.cut, .stitch, .score, .engrave, .fill, .guide]
+
+    /// Quy ước màu nét trong file SVG.
+    static func forColor(_ color: String) -> LaserOp {
+        switch color.uppercased() {
+        case "#FF0000", "#E00000": return .cut
+        case "#0000FF", "#0050FF": return .score
+        case "#FF00FF", "#E000E0": return .stitch
+        case "#00E000", "#00A040", "#008000", "#00FF00": return .guide
+        default: return .engrave
+        }
+    }
+
+    var hint: String {
+        switch self {
+        case .cut: return "Laser đi xuyên vật liệu theo nét"
+        case .stitch: return "Tự chia nét thành các lỗ cách đều để khâu tay"
+        case .score: return "Đốt nông theo nét để gấp hoặc kẻ dấu"
+        case .engrave: return "Vẽ nét lên bề mặt"
+        case .fill: return "Tô kín bên trong hình khép kín"
+        case .image: return "Khắc ảnh, đậm nhạt theo ảnh"
+        case .guide: return "Chỉ để căn hình, máy bỏ qua"
+        }
+    }
+
+    /// Thứ tự chạy: khắc trước, cắt đứt sau cùng.
+    var order: Int {
+        switch self {
+        case .image: return 0
+        case .guide: return 5
+        case .fill: return 12
+        case .engrave: return 15
+        case .score: return 20
+        case .stitch: return 25
+        case .cut: return 30
+        }
+    }
+
+    /// Đục lỗ khâu cũng là cắt xuyên nên dùng chung thông số Cắt.
+    var paramKey: String { self == .stitch ? LaserOp.cut.rawValue : rawValue }
+}
+
+/// Nhóm vật liệu để chọn nhanh.
+enum MaterialGroup: String, Codable, CaseIterable, Identifiable {
+    case leather = "Da", paper = "Giấy", wood = "Gỗ", other = "Khác"
+    var id: String { rawValue }
+    static func guess(_ name: String) -> MaterialGroup {
+        let n = name.lowercased()
+        if n.hasPrefix("da ") { return .leather }
+        if ["giấy", "bìa", "carton"].contains(where: n.hasPrefix) { return .paper }
+        if ["gỗ", "ván", "mdf"].contains(where: n.hasPrefix) { return .wood }
+        return .other
+    }
+}
+
 /// Kiểu lỗ may khi đục bằng laser.
 enum StitchShape: String, Codable, CaseIterable, Identifiable {
     case round = "Tròn"
-    case slantRight = "Xiên ⟋"
-    case slantLeft = "Xiên ⟍"
+    case slantRight = "Xiên ⟋", slantLeft = "Xiên ⟍"          // vạch xiên 45° như bộ đục kiểu Pháp
+    case diamondRight = "Thoi ⟋", diamondLeft = "Thoi ⟍"      // hình thoi xiên như bộ đục kiểu Nhật
+    case slitAlong = "Khe dọc", slitAcross = "Khe ngang"       // khe dọc theo / vuông góc với đường may
     var id: String { rawValue }
+
+    var hint: String {
+        switch self {
+        case .round: return "Dễ xỏ kim, mũi chỉ nằm thẳng"
+        case .slantRight, .slantLeft: return "Vạch mảnh, mũi chỉ nghiêng đều. Mặt sau chọn hướng ngược lại"
+        case .diamondRight, .diamondLeft: return "Lỗ thoi xiên, hợp chỉ dày. Mặt sau chọn hướng ngược lại"
+        case .slitAlong: return "Khe nằm theo đường may, lỗ kín khi kéo chỉ"
+        case .slitAcross: return "Khe vuông góc đường may, để luồn dây da hoặc vắt mép"
+        }
+    }
+}
+
+/// Cách xếp lỗ của đường khâu.
+enum StitchPattern: String, Codable, CaseIterable, Identifiable {
+    case single = "Một hàng", double = "Hai hàng", cross = "Chữ X", zigzag = "Zíc zắc"
+    var id: String { rawValue }
+    var twoRows: Bool { self != .single }
+
+    var hint: String {
+        switch self {
+        case .single: return "Khâu yên ngựa, khâu luồn: dùng cho hầu hết đường may"
+        case .double: return "Hai đường yên ngựa song song: quai, đai, chỗ chịu lực"
+        case .cross: return "Chỉ bắt chéo giữa hai hàng lỗ thẳng nhau; cũng dùng cho khâu kiểu bóng chày"
+        case .zigzag: return "Hai hàng lỗ so le nửa bước, chỉ chạy răng cưa"
+        }
+    }
+}
+
+/// Các lỗ của một đường may: hàng `a`, hàng `b` (rỗng nếu một hàng).
+struct StitchRun {
+    typealias Hole = (CGPoint, CGVector)
+    var a: [Hole] = [], b: [Hole] = [], closed = false
+
+    /// Đường chỉ nhìn từ mặt trước – chỉ để xem trước.
+    func threads(_ p: StitchPattern) -> [(CGPoint, CGPoint)] {
+        func row(_ h: [Hole]) -> [(CGPoint, CGPoint)] {
+            guard h.count > 1 else { return [] }
+            return (0..<(closed ? h.count : h.count - 1)).map { (h[$0].0, h[($0 + 1) % h.count].0) }
+        }
+        switch p {
+        case .single, .double: return row(a) + row(b)
+        case .cross:
+            guard a.count == b.count, a.count > 1 else { return [] }
+            return (0..<(closed ? a.count : a.count - 1)).flatMap { i -> [(CGPoint, CGPoint)] in
+                let j = (i + 1) % a.count
+                return [(a[i].0, b[j].0), (b[i].0, a[j].0)]
+            }
+        case .zigzag:
+            guard a.count > 1 else { return [] }
+            return b.indices.flatMap { [(a[$0].0, b[$0].0), (b[$0].0, a[($0 + 1) % a.count].0)] }
+        }
+    }
 }
 
 enum DitherMode: String, Codable, CaseIterable, Identifiable {
@@ -124,10 +239,40 @@ struct LaserLayer: Identifiable {
     var stitchSpacing: Double = 3.0     // mm giữa 2 lỗ (như bước đục 3 mm)
     var stitchSize: Double = 1.0        // mm – đường kính lỗ tròn / chiều dài lỗ xiên
     var stitchShape: StitchShape = .round
+    var stitchPattern: StitchPattern = .single
+    var stitchRowGap: Double = 4.0      // mm giữa 2 hàng; nét trong file là tim giữa 2 hàng
+    var stitchCorners = false           // luôn có lỗ đúng góc nhọn, chia đều từng cạnh
+    var stitchFlip = false              // zíc zắc: đổi hàng nào đi trước
+    /// Kiểu gia công chuẩn của lớp (xem `LaserOp`).
+    var op: LaserOp = .engrave
 
     /// Các lỗ may (tâm + hướng đường may, toạ độ tài liệu) của lớp này.
     var stitchHoles: [(CGPoint, CGVector)] {
-        polylines.flatMap { GCodeBuilder.stitchPoints($0, spacing: stitchSpacing) }
+        stitchRuns.flatMap { $0.a + $0.b }
+    }
+    var stitchRuns: [StitchRun] {
+        polylines.map { GCodeBuilder.stitchRun($0, spacing: stitchSpacing, pattern: stitchPattern,
+                                               gap: stitchRowGap, corners: stitchCorners, flip: stitchFlip) }
+    }
+    /// Phần da còn lại hẹp nhất giữa hai lỗ (mm), ước theo tâm lỗ trừ bề rộng lỗ theo hướng nối hai tâm.
+    var stitchMinWeb: Double? {
+        let h = stitchHoles
+        guard h.count > 1 else { return nil }
+        // xếp theo x để chỉ so các lỗ gần nhau
+        let shapes = h.map { (c: $0.0, p: GCodeBuilder.holeShape(at: $0.0, dir: $0.1, size: stitchSize, shape: stitchShape)) }
+            .sorted { $0.c.x < $1.c.x }
+        var best = Double.infinity
+        for i in shapes.indices {
+            var j = i + 1
+            while j < shapes.count, shapes[j].c.x - shapes[i].c.x < best + stitchSize {
+                let dx = shapes[j].c.x - shapes[i].c.x, dy = shapes[j].c.y - shapes[i].c.y, d = hypot(dx, dy)
+                if d < 1e-6 { return 0 }
+                func reach(_ p: [CGPoint], _ c: CGPoint, _ s: Double) -> Double { p.map { (($0.x - c.x) * dx + ($0.y - c.y) * dy) / d * s }.max() ?? 0 }
+                best = min(best, d - reach(shapes[i].p, shapes[i].c, 1) - reach(shapes[j].p, shapes[j].c, -1))
+                j += 1
+            }
+        }
+        return max(0, best)
     }
 
     /// Thông số mặc định theo màu (quy ước file của mình: đỏ = cắt, xanh dương = hằn, đen = nét khắc, xanh lá = căn chỉnh).
@@ -163,27 +308,69 @@ struct MaterialPreset: Codable, Identifiable, Hashable {
     var imageWhitePoint: Double? = nil
     var imageLocalContrast: Double? = nil
     var imageSharpen: Double? = nil
+    // Quy chuẩn (nil = preset cũ → suy ra)
+    var group: String? = nil
+    var fillPower: Double? = nil, fillSpeed: Double? = nil
+    var extraPasses: [String: Int]? = nil      // số lần của các kiểu ngoài Cắt (mặc định 1)
+    var testedOps: [String]? = nil             // các kiểu đã thử đạt trên máy thật
+
+    var materialGroup: MaterialGroup { group.flatMap(MaterialGroup.init(rawValue:)) ?? .guess(name) }
+    /// Bản gốc của app (nil nếu là vật liệu người dùng tự lưu).
+    var factory: MaterialPreset? { Self.builtIn.first { $0.name == name } }
+    func isTested(_ op: LaserOp) -> Bool { testedOps?.contains(op.paramKey) ?? false }
+
+    /// Thông số chuẩn của vật liệu này cho một kiểu gia công.
+    func standard(_ op: LaserOp) -> (power: Double, speed: Double, passes: Int) {
+        let n = extraPasses?[op.paramKey] ?? 1
+        switch op {
+        case .cut, .stitch: return (cutPower, cutSpeed, cutPasses)
+        case .score: return (scorePower, scoreSpeed, n)
+        case .engrave: return (linePower, lineSpeed, n)
+        case .fill: return (fillPower ?? factory?.fillPower ?? imagePower, fillSpeed ?? factory?.fillSpeed ?? imageSpeed, n)
+        case .image: return (imagePower, imageSpeed, n)
+        case .guide: return (5, 4000, 1)
+        }
+    }
+
+    mutating func setStandard(_ op: LaserOp, power: Double, speed: Double, passes: Int) {
+        switch op {
+        case .cut, .stitch: cutPower = power; cutSpeed = speed; cutPasses = passes
+        case .score: scorePower = power; scoreSpeed = speed
+        case .engrave: linePower = power; lineSpeed = speed
+        case .fill: fillPower = power; fillSpeed = speed
+        case .image: imagePower = power; imageSpeed = speed
+        case .guide: return
+        }
+        if op.paramKey != LaserOp.cut.rawValue { extraPasses = (extraPasses ?? [:]).merging([op.paramKey: passes]) { $1 } }
+    }
 
     static let builtIn: [MaterialPreset] = [
         MaterialPreset(name: "Da bò lạng 0.6–0.8 mm", cutPower: 95, cutSpeed: 900, cutPasses: 1,
                        scorePower: 18, scoreSpeed: 3000, linePower: 20, lineSpeed: 2000,
-                       imagePower: 30, imageSpeed: 3500, imageDPI: 254),
+                       imagePower: 30, imageSpeed: 3500, imageDPI: 254, fillPower: 20, fillSpeed: 3500),
         MaterialPreset(name: "Da 1.0–1.2 mm", cutPower: 100, cutSpeed: 550, cutPasses: 2,
                        scorePower: 20, scoreSpeed: 3000, linePower: 22, lineSpeed: 2000,
-                       imagePower: 32, imageSpeed: 3500, imageDPI: 254),
+                       imagePower: 32, imageSpeed: 3500, imageDPI: 254, fillPower: 22, fillSpeed: 3500),
         MaterialPreset(name: "Da 1.5–2.0 mm", cutPower: 100, cutSpeed: 350, cutPasses: 3,
                        scorePower: 22, scoreSpeed: 2500, linePower: 25, lineSpeed: 1800,
-                       imagePower: 35, imageSpeed: 3000, imageDPI: 254),
+                       imagePower: 35, imageSpeed: 3000, imageDPI: 254, fillPower: 25, fillSpeed: 3000),
+        // Số khởi điểm suy từ các mức bên cạnh, chưa thử trên máy
+        MaterialPreset(name: "Da mỏng 0.4–0.5 mm", cutPower: 85, cutSpeed: 1200, cutPasses: 1,
+                       scorePower: 14, scoreSpeed: 3000, linePower: 16, lineSpeed: 2200,
+                       imagePower: 25, imageSpeed: 3500, imageDPI: 254, fillPower: 16, fillSpeed: 3500),
+        MaterialPreset(name: "Giấy rô ki 0.2–0.3 mm", cutPower: 80, cutSpeed: 1500, cutPasses: 1,
+                       scorePower: 10, scoreSpeed: 4000, linePower: 12, lineSpeed: 4000,
+                       imagePower: 15, imageSpeed: 5000, imageDPI: 254, fillPower: 12, fillSpeed: 5000),
         MaterialPreset(name: "Bìa cứng (cắt thử)", cutPower: 80, cutSpeed: 800, cutPasses: 1,
                        scorePower: 10, scoreSpeed: 3000, linePower: 12, lineSpeed: 2500,
-                       imagePower: 20, imageSpeed: 4000, imageDPI: 254),
+                       imagePower: 20, imageSpeed: 4000, imageDPI: 254, fillPower: 15, fillSpeed: 4000),
         // ---- Giấy (số khởi điểm cho laser diode 10 W – luôn chạy bảng thử trước) ----
         MaterialPreset(name: "Giấy kraft / giấy màu 0.2 mm", cutPower: 60, cutSpeed: 2500, cutPasses: 1,
                        scorePower: 8, scoreSpeed: 4000, linePower: 12, lineSpeed: 4000,
-                       imagePower: 15, imageSpeed: 5000, imageDPI: 254),
+                       imagePower: 15, imageSpeed: 5000, imageDPI: 254, fillPower: 10, fillSpeed: 5000),
         MaterialPreset(name: "Giấy bìa / carton 1–2 mm", cutPower: 100, cutSpeed: 700, cutPasses: 1,
                        scorePower: 12, scoreSpeed: 3500, linePower: 18, lineSpeed: 3000,
-                       imagePower: 22, imageSpeed: 4500, imageDPI: 254),
+                       imagePower: 22, imageSpeed: 4500, imageDPI: 254, fillPower: 16, fillSpeed: 4500),
         // ---- Gỗ ----
         MaterialPreset(name: "Gỗ basswood (bồ đề) 3 mm", cutPower: 100, cutSpeed: 300, cutPasses: 2,
                        scorePower: 25, scoreSpeed: 3000, linePower: 40, lineSpeed: 3000,
@@ -310,53 +497,121 @@ struct GCodeBuilder {
     /// bắt đầu từ điểm cao nhất của đường → mặt trước và mặt sau (hình đối xứng gương) có lỗ trùng nhau.
     /// Đường hở: có lỗ ở cả 2 đầu.
     static func stitchPoints(_ poly: [CGPoint], spacing: Double) -> [(CGPoint, CGVector)] {
-        guard poly.count >= 2, spacing > 0.2 else { return [] }
-        let closed = hypot(poly[0].x - poly[poly.count - 1].x, poly[0].y - poly[poly.count - 1].y) < 0.05
-        var pts = poly
+        stitchRun(poly, spacing: spacing).a
+    }
+
+    /// Chia lỗ một đường may. Hai hàng: dời đường ra hai bên `gap / 2` rồi lấy cùng vị trí dọc đường,
+    /// nên các cặp lỗ luôn đối nhau và không chồng nhau ở góc.
+    static func stitchRun(_ poly: [CGPoint], spacing: Double, pattern: StitchPattern = .single,
+                          gap: Double = 0, corners: Bool = false, flip: Bool = false) -> StitchRun {
+        guard poly.count >= 2, spacing > 0.2 else { return StitchRun() }
+        // bỏ điểm trùng để hướng và pháp tuyến luôn xác định
+        var pts = [poly[0]]
+        for p in poly.dropFirst() where hypot(p.x - pts[pts.count - 1].x, p.y - pts[pts.count - 1].y) > 1e-6 { pts.append(p) }
+        guard pts.count >= 2 else { return StitchRun() }
+        let closed = pts.count > 2 && hypot(pts[0].x - pts[pts.count - 1].x, pts[0].y - pts[pts.count - 1].y) < 0.05
+        func unit(_ a: CGPoint, _ b: CGPoint) -> CGVector {
+            let l = hypot(b.x - a.x, b.y - a.y)
+            return l > 0 ? CGVector(dx: (b.x - a.x) / l, dy: (b.y - a.y) / l) : CGVector(dx: 1, dy: 0)
+        }
+        func sharp(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint) -> Bool {
+            let u = unit(a, b), v = unit(b, c)
+            return u.dx * v.dx + u.dy * v.dy < 0.82      // gãy hơn ~35°
+        }
         if closed {
             pts.removeLast()
             // điểm cao nhất (y nhỏ nhất trong toạ độ tài liệu); hoà thì lấy điểm giữa theo x
             let minY = pts.map(\.y).min()!
             let tops = pts.indices.filter { pts[$0].y - minY < 0.01 }
-            let i0 = tops[tops.count / 2]
+            var i0 = tops[tops.count / 2]
+            let n = pts.count
+            if corners, let c = (0..<n).map({ (i0 + $0) % n }).first(where: { sharp(pts[($0 + n - 1) % n], pts[$0], pts[($0 + 1) % n]) }) { i0 = c }
             pts = Array(pts[i0...] + pts[..<i0]) + [pts[i0]]
         }
+        let last = pts.count - 1
         var cum = [0.0]
-        for i in 1..<pts.count { cum.append(cum[i - 1] + hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y)) }
-        let total = cum.last!
-        guard total > 0.1 else { return [] }
-        let n = max(closed ? 3 : 1, Int((total / spacing).rounded()))
-        let step = total / Double(n)
-        let count = closed ? n : n + 1
-        var out: [(CGPoint, CGVector)] = []
-        var j = 1
-        for k in 0..<count {
-            let d = min(total, Double(k) * step)
-            while j < pts.count - 1 && cum[j] < d { j += 1 }
-            let a = pts[j - 1], b = pts[j]
-            let seg = max(1e-9, cum[j] - cum[j - 1])
-            let t = (d - cum[j - 1]) / seg
-            let len = hypot(b.x - a.x, b.y - a.y)
-            let dir = len > 0 ? CGVector(dx: (b.x - a.x) / len, dy: (b.y - a.y) / len) : CGVector(dx: 1, dy: 0)
-            out.append((CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t), dir))
+        for i in 1...last { cum.append(cum[i - 1] + hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y)) }
+        guard cum[last] > 0.1 else { return StitchRun() }
+
+        // các mốc bắt buộc có lỗ: hai đầu, và góc nhọn nếu bật
+        var marks = [0]
+        if corners, last > 1 { marks += (1..<last).filter { sharp(pts[$0 - 1], pts[$0], pts[$0 + 1]) } }
+        marks.append(last)
+        let isCorner = Set(marks.dropFirst().dropLast())
+
+        // vị trí lỗ dọc đường (mm): `on` = hàng chính, `mid` = giữa hai lỗ (hàng so le)
+        var on: [Double] = [], mid: [Double] = []
+        for (m0, m1) in zip(marks, marks.dropFirst()) {
+            let len = cum[m1] - cum[m0]
+            let n = max(closed && marks.count == 2 ? 3 : 1, Int((len / spacing).rounded())), step = len / Double(n)
+            for k in 0..<n { on.append(cum[m0] + Double(k) * step); mid.append(cum[m0] + (Double(k) + 0.5) * step) }
         }
-        return out
+        if !closed { on.append(cum[last]) }
+
+        // pháp tuyến ở từng đỉnh (nối góc nhọn, giới hạn 2 lần)
+        func offset(_ d: Double) -> [CGPoint] {
+            guard d != 0 else { return pts }
+            return pts.indices.map { i in
+                let prev = i > 0 ? unit(pts[i - 1], pts[i]) : (closed ? unit(pts[last - 1], pts[last]) : unit(pts[0], pts[1]))
+                let next = i < last ? unit(pts[i], pts[i + 1]) : (closed ? unit(pts[0], pts[1]) : prev)
+                var nx = -(prev.dy + next.dy), ny = prev.dx + next.dx
+                let l = hypot(nx, ny)
+                if l < 1e-6 { nx = -next.dy; ny = next.dx } else { nx /= l; ny /= l }
+                let k = d / max(0.5, -nx * next.dy + ny * next.dx)
+                return CGPoint(x: pts[i].x + nx * k, y: pts[i].y + ny * k)
+            }
+        }
+        func place(_ ds: [Double], on q: [CGPoint]) -> [StitchRun.Hole] {
+            var j = 1
+            return ds.map { d0 in
+                let d = min(cum[last], d0)
+                while j < last && cum[j] < d { j += 1 }
+                let t = (d - cum[j - 1]) / max(1e-9, cum[j] - cum[j - 1])
+                var dir = unit(pts[j - 1], pts[j])
+                if j < last, t > 1 - 1e-9, isCorner.contains(j) {   // lỗ đúng góc: hướng phân giác
+                    let v = unit(pts[j], pts[j + 1]), l = hypot(dir.dx + v.dx, dir.dy + v.dy)
+                    if l > 1e-6 { dir = CGVector(dx: (dir.dx + v.dx) / l, dy: (dir.dy + v.dy) / l) }
+                }
+                return (CGPoint(x: q[j - 1].x + (q[j].x - q[j - 1].x) * t, y: q[j - 1].y + (q[j].y - q[j - 1].y) * t), dir)
+            }
+        }
+        guard pattern.twoRows else { return StitchRun(a: place(on, on: pts), closed: closed) }
+
+        // hàng a = phía ngoài (đường kín) hoặc phía trên (đường hở) → mặt trước và mặt sau lật gương vẫn trùng lỗ
+        var side = 1.0
+        if closed {
+            var area = 0.0
+            for i in 1...last { area += pts[i - 1].x * pts[i].y - pts[i].x * pts[i - 1].y }
+            side = area > 0 ? -1 : 1
+        } else { side = pts[last].x >= pts[0].x ? -1 : 1 }
+        if flip { side = -side }
+        let h = gap / 2 * side
+        return StitchRun(a: place(on, on: offset(h)), b: place(pattern == .zigzag ? mid : on, on: offset(-h)), closed: closed)
     }
 
-    /// Hình một lỗ (toạ độ tài liệu): tròn = đa giác 16 cạnh khép kín; xiên = vạch thẳng nghiêng 45° so với đường may.
+    /// Hình một lỗ (toạ độ tài liệu). Tròn, thoi = đa giác khép kín; xiên, khe = một vạch thẳng.
     static func holeShape(at c: CGPoint, dir: CGVector, size: Double, shape: StitchShape) -> [CGPoint] {
+        let h = max(0.05, size / 2)
+        /// điểm cách tâm `u` dọc trục nghiêng `ang` so với đường may và `v` vuông góc trục đó
+        func at(_ ang: Double, _ u: Double, _ v: Double) -> CGPoint {
+            let x = dir.dx * cos(ang) - dir.dy * sin(ang), y = dir.dx * sin(ang) + dir.dy * cos(ang)
+            return CGPoint(x: c.x + x * u - y * v, y: c.y + y * u + x * v)
+        }
+        func slit(_ ang: Double) -> [CGPoint] { [at(ang, -h, 0), at(ang, h, 0)] }
+        func diamond(_ ang: Double) -> [CGPoint] { [at(ang, -h, 0), at(ang, 0, h * 0.45), at(ang, h, 0), at(ang, 0, -h * 0.45), at(ang, -h, 0)] }
         switch shape {
         case .round:
-            let r = max(0.05, size / 2)
             return (0...16).map { i in
                 let a = Double(i) / 16 * 2 * .pi
-                return CGPoint(x: c.x + r * cos(a), y: c.y + r * sin(a))
+                return CGPoint(x: c.x + h * cos(a), y: c.y + h * sin(a))
             }
-        case .slantRight, .slantLeft:
-            let ang = (shape == .slantRight ? 1.0 : -1.0) * .pi / 4
-            let dx = dir.dx * cos(ang) - dir.dy * sin(ang), dy = dir.dx * sin(ang) + dir.dy * cos(ang)
-            let h = size / 2
-            return [CGPoint(x: c.x - dx * h, y: c.y - dy * h), CGPoint(x: c.x + dx * h, y: c.y + dy * h)]
+        // trục Y tài liệu đi xuống nên góc âm = nghiêng ⟋ khi nhìn trên màn hình và trên da
+        case .slantRight: return slit(-.pi / 4)
+        case .slantLeft: return slit(.pi / 4)
+        case .diamondRight: return diamond(-.pi / 4)
+        case .diamondLeft: return diamond(.pi / 4)
+        case .slitAlong: return slit(0)
+        case .slitAcross: return slit(.pi / 2)
         }
     }
 
@@ -364,7 +619,7 @@ struct GCodeBuilder {
         let holes = L.stitchHoles
         guard !holes.isEmpty else { return [] }
         let sv = s(L.power)
-        var out = ["; \(holes.count) lỗ may, cách \(L.stitchSpacing) mm, \(L.stitchShape.rawValue) \(L.stitchSize) mm", L.constantPower ? "M3 S0" : "M4 S0"]
+        var out = ["; \(holes.count) lỗ may, \(L.stitchPattern.rawValue), cách \(L.stitchSpacing) mm, \(L.stitchShape.rawValue) \(L.stitchSize) mm", L.constantPower ? "M3 S0" : "M4 S0"]
         for _ in 0..<max(1, L.passes) {
             var pos: CGPoint? = nil
             for (c, d) in holes {
@@ -903,7 +1158,8 @@ struct GCodeBuilder {
             case .line where L.stitch:
                 // mỗi lỗ: cắt chu vi lỗ + chạy nhanh tới lỗ kế + thời gian tăng/giảm tốc
                 let holes = L.stitchHoles.count
-                let cutLen = L.stitchShape == .round ? Double.pi * L.stitchSize : L.stitchSize
+                let one = Self.holeShape(at: .zero, dir: CGVector(dx: 1, dy: 0), size: L.stitchSize, shape: L.stitchShape)
+                let cutLen = zip(one, one.dropFirst()).reduce(0.0) { $0 + hypot($1.1.x - $1.0.x, $1.1.y - $1.0.y) }
                 t += Double(holes) * Double(max(1, L.passes)) * (cutLen / max(1, L.speed) + L.stitchSpacing / 6000 + 0.15 / 60)
             case .line:
                 var len = 0.0

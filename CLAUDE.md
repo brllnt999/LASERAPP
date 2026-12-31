@@ -8,6 +8,7 @@ Mô tả tính năng cho người dùng: `README.md`. Lý do từng thay đổi:
 - Tên cũ là LaserDa. **Giữ nguyên** target `LaserDa`, bundle id `vn.hung.laserda` và thư mục `~/Library/Application Support/LaserDa` để không mất preset và cài đặt.
 - Dùng `@LState` thay `@State` (bản Command Line Tools có thể thiếu plugin macro SwiftUI).
 - Target macOS 13: không dùng `onKeyPress` và API mới hơn.
+- Thông số lớp đi theo quy chuẩn vật liệu + `LaserOp` (`MaterialPreset.standard`), không gán theo màu. Màu chỉ dùng để đoán kiểu lúc mở file (`LaserOp.forColor`). Đổi số trong `builtIn` thì sửa bảng ở README mục 5.
 - Thêm trường vào `LaserLayer` thì sửa luôn `same()` trong `ProjectModel.swift`, nếu không Hoàn tác bỏ sót thay đổi. Trường mới của `MaterialPreset` phải là optional để đọc được `presets.json` cũ.
 - Repo công khai: không commit SVG, preset hay thông tin riêng của người dùng.
 
@@ -32,6 +33,7 @@ Nếu Xcode đòi giấy phép: đặt `DEVELOPER_DIR=/Library/Developer/Command
 | `GrblController.swift` | Kết nối, trạng thái, jog, khung, laser nhẹ, chạy / dừng job, đọc `$$` |
 | `LineStreamer.swift` | Gửi kiểu đếm ký tự (bộ đệm 128 byte), chạy trên `port.queue` |
 | `JobRecovery.swift` | Lưu tiến trình, dựng G-code chạy tiếp |
+| `VectorImport.swift` | Đọc PDF, AI, EPS, DXF, PLT, CDR → `SVGDocument`; gọi Ghostscript / Inkscape nếu có, chạy ở luồng nền |
 | `SVGParser.swift`, `SerialPort.swift` | Đọc SVG, cổng USB |
 | `ContentView.swift` | Toàn bộ giao diện chính |
 | `MainWindow.swift` | Nút X chỉ ẩn cửa sổ, bấm Dock hiện lại |
