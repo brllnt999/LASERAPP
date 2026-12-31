@@ -3,7 +3,7 @@
 App macOS viết bằng SwiftUI, điều khiển máy laser GRBL (Sculpfun S10) qua USB:
 kết nối, di chuyển đầu laser, đóng khung, cắt/hằn từ SVG theo màu, khắc ảnh (dither), lưu thông số vật liệu.
 
-> ⚠️ **Bản 0.1 – chưa chạy thử trên máy thật.** Lần đầu hãy chạy thử với **công suất 1–2 %** trên bìa cứng,
+> ⚠️ **Bản 0.1.** Lần đầu, hoặc sau mỗi lần cập nhật app, hãy chạy thử với **công suất 1–2 %** trên bìa cứng,
 > luôn đứng cạnh máy và để tay gần nút **DỪNG** (phím `Esc`).
 
 ## 1. Yêu cầu
@@ -15,7 +15,6 @@ kết nối, di chuyển đầu laser, đóng khung, cắt/hằn từ SVG theo m
 
 ## 2. Build app
 ```bash
-cd LaserDa
 ./build.sh
 open LASERAPP.app
 ```
@@ -98,16 +97,20 @@ Luôn bật khí thổi khi cắt gỗ, để sẵn bình chữa cháy và khôn
 
 ## 7. Giới hạn bản 0.1
 - Chữ (`<text>`) trong SVG bị bỏ qua → đổi chữ sang đường cong (Object to Path) trước.
-- Chưa có: camera, trục xoay, khắc ảnh theo mức xám (chỉ dither đen/trắng), sửa hình trong app.
+- Chưa có: camera, trục xoay, sửa hình trong app.
 - S10 không có công tắc hành trình → không dùng lệnh Home; gốc = vị trí khi bật máy hoặc nút *Đặt gốc*.
 
 ## 8. Cấu trúc mã
 | File | Nội dung |
 |---|---|
 | `SerialPort.swift` | Cổng USB serial (termios 115200) |
-| `GrblController.swift` | Giao tiếp GRBL: gửi–chờ `ok`, trạng thái `?`, jog, khung, tạm dừng `!`, tiếp `~`, dừng `Ctrl-X` |
+| `LineStreamer.swift` | Gửi G-code kiểu đếm ký tự, giữ bộ đệm GRBL luôn đầy |
+| `JobRecovery.swift` | Lưu tiến trình, chạy tiếp job dở |
+| `PathOptimizer.swift` | Tối ưu đường chạy |
+| `MainWindow.swift` | Ẩn / hiện lại cửa sổ |
+| `GrblController.swift` | Giao tiếp GRBL: trạng thái `?`, jog, khung, tạm dừng `!`, tiếp `~`, dừng `Ctrl-X` |
 | `SVGParser.swift` | Đọc SVG: path/rect/circle/ellipse/line/polyline/polygon, transform, ảnh base64 |
-| `Job.swift` | Lớp, preset, sinh G-code (vector + khắc ảnh dither Floyd–Steinberg / Jarvis) |
+| `Job.swift` | Lớp, preset, sinh G-code (nét, lỗ may, khắc phủ, khắc ảnh) |
 | `ProjectModel.swift` | Mở file, áp preset, lưu preset, xuất G-code |
 | `ContentView.swift` | Giao diện: bảng máy, xem trước bàn 410×400, danh sách lớp, console |
 
