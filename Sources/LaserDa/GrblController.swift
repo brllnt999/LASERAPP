@@ -34,6 +34,8 @@ final class GrblController: ObservableObject {
     @Published var liveFeed: Double = 0
     @Published var liveS: Double = 0
     @Published var ovSpindle: Int = 100
+    @Published var ovFeed: Int = 100
+    private var jobID = 0
     /// Cài đặt GRBL đọc được ($30 = S tối đa, $32 = chế độ laser)
     @Published var grblMaxS: Double? = nil
     @Published var grblLaserMode: Bool? = nil
@@ -172,7 +174,10 @@ final class GrblController: ObservableObject {
             let v = Double(p.acked) / Double(max(1, p.total))
             if abs(v - progress) > 0.001 { progress = v }
             recoveryTick += 1
-            if recoveryTick % 4 == 0 { recordProgress() }       // lưu tiến trình mỗi giây
+            if recoveryTick % 4 == 0 {
+                recordProgress()                                // lưu tiến trình mỗi giây
+                if timeline.count > p.acked, let all = timeline.last { remaining = Double(all - timeline[p.acked]) * 100 / Double(max(10, ovFeed)) }
+            }
         }
     }
 
@@ -288,6 +293,52 @@ final class GrblController: ObservableObject {
         }
     }
 
+    // MARK: Chỉnh khi đang chạy
+
+    /// Mức chỉnh tốc độ tức thời (Ov, %).
+    enum Live { case power, speed }
+
+    /// Chỉnh công suất / tốc độ ngay khi máy đang chạy bằng lệnh tức thời của GRBL (10–200 %). `delta` = ±10, ±1, hoặc 0 = về 100 %.
+    func adjustLive(_ what: Live, _ delta: Int) {
+        guard isConnected, jobRunning || delta == 0 else { return }
+        let base: UInt8 = what == .power ? 0x99 : 0x90
+        let code: UInt8
+        switch delta {
+        case 10: code = base + 1
+        case -10: code = base + 2
+        case 1: code = base + 3
+        case -1: code = base + 4
+        default: code = base
+        }
+        port.write(Data([code]))
+    }
+
+    /// Giây còn lại của job (theo mô phỏng, đã tính mức chỉnh tốc độ). nil = chưa biết.
+    @Published private(set) var remaining: Double?
+    private var timeline: [Float] = []
+
+    private func measureJob(_ lines: [String]) {
+        timeline = []; remaining = nil
+        let d = UserDefaults.standard
+        let rapid = d.double(forKey: "grblRapidX"), accel = d.double(forKey: "grblAccelX"), id = jobID
+        Task {
+            let t = await Task.detached(priority: .utility) {
+                GCodeSim(lines, rapid: rapid >= 500 ? rapid : 6000, accel: accel >= 50 ? accel : 1000).timeByLine()
+            }.value
+            if id == jobID { timeline = t }
+        }
+    }
+
+    /// Chạy theo các điểm cho trước với công suất thấp (khung sát hình).
+    func framePath(_ pts: [CGPoint], powerPercent: Double, feed: Double = 3000) {
+        guard let p = pts.first, pts.count > 1 else { return }
+        send("G21 G90")
+        send(String(format: "G0 X%.3f Y%.3f", p.x, p.y))
+        send("M4 S\(Int(max(0, min(100, powerPercent)) * 10))")
+        for q in pts.dropFirst() + [p] { send(String(format: "G1 X%.3f Y%.3f F%.0f", q.x, q.y, feed)) }
+        send("M5 S0")
+    }
+
     /// Đưa mức chỉnh công suất tức thời (Ov) về 100 % (lệnh tức thời 0x99 của GRBL).
     func resetSpindleOverride() {
         guard isConnected else { return }
@@ -371,6 +422,9 @@ final class GrblController: ObservableObject {
 
     private func run(_ lines: [String]) {
         recoveryTick = 0
+        jobID += 1
+        adjustLive(.power, 0); adjustLive(.speed, 0)            // mức chỉnh của job trước không dính sang job này
+        measureJob(lines)
         jobTotal = lines.count
         progress = 0
         jobRunning = true
@@ -521,9 +575,10 @@ final class GrblController: ObservableObject {
                 if v.count >= 2 { if v[0] != liveFeed { liveFeed = v[0] }; if v[1] != liveS { liveS = v[1] } }
             } else if p.hasPrefix("Ov:") {
                 let v = p.dropFirst(3).split(separator: ",").compactMap { Int($0) }
+                if v.count >= 3, v[0] != ovFeed { ovFeed = v[0] }
                 if v.count >= 3, v[2] != ovSpindle {
                     ovSpindle = v[2]
-                    if v[2] != 100 { append("⚠︎ Công suất đang bị chỉnh còn \(v[2]) % trên máy (Ov) – bấm \"Đặt lại 100 %\"") }
+                    if v[2] != 100, !jobRunning { append("⚠︎ Công suất đang bị chỉnh còn \(v[2]) % trên máy (Ov) – bấm \"Đặt lại 100 %\"") }
                 }
             }
         }

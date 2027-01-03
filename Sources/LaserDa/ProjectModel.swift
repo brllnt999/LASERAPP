@@ -2,6 +2,7 @@ import Foundation
 import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
+import AppKit
 
 /// Dự án đang mở: các lớp, vị trí trên bàn, preset vật liệu.
 @MainActor
@@ -11,11 +12,17 @@ final class ProjectModel: ObservableObject {
     @Published var docHeight: Double = 0 { didSet { noteChange() } }
     /// Lề từ gốc X0 Y0 tới góc dưới-trái thiết kế (mm). Mặc định 0 = thiết kế bắt đầu đúng tại gốc; nhớ giữa các lần mở app.
     @Published var offsetX: Double = UserDefaults.standard.object(forKey: "offsetX") as? Double ?? 0 {
-        didSet { UserDefaults.standard.set(offsetX, forKey: "offsetX"); noteChange() }
+        didSet { UserDefaults.standard.set(offsetX, forKey: "offsetX"); if oldValue != offsetX { align = nil }; noteChange() }
     }
     @Published var offsetY: Double = UserDefaults.standard.object(forKey: "offsetY") as? Double ?? 0 {
-        didSet { UserDefaults.standard.set(offsetY, forKey: "offsetY"); noteChange() }
+        didSet { UserDefaults.standard.set(offsetY, forKey: "offsetY"); if oldValue != offsetY { align = nil }; noteChange() }
     }
+    /// Nhân bản thành lưới lúc chạy.
+    @Published var array = ArraySpec() { didSet { noteChange() } }
+    /// Căn theo 2 dấu đã in. Mất khi mở file khác, đổi lề, đổi gốc hoặc sửa hình.
+    @Published var align: CGAffineTransform? { didSet { noteChange() } }
+    /// File dự án đang lưu (⌘S ghi đè).
+    private(set) var projectURL: URL?
     @Published var fileName = "Chưa mở file" { didSet { noteChange() } }
     @Published var notice: String?
     @Published var presets: [MaterialPreset] = []
@@ -44,6 +51,7 @@ final class ProjectModel: ObservableObject {
         var fileName: String
         var offsetX, offsetY: Double
         var presetID: UUID?
+        var array: ArraySpec
     }
 
     /// Tăng mỗi khi lớp / file / lề thay đổi – để hình xem trước chỉ vẽ lại khi cần.
@@ -60,15 +68,15 @@ final class ProjectModel: ObservableObject {
 
     private func snapshot() -> Snapshot {
         Snapshot(layers: layers, docWidth: docWidth, docHeight: docHeight,
-                 fileName: fileName, offsetX: offsetX, offsetY: offsetY, presetID: selectedPresetID)
+                 fileName: fileName, offsetX: offsetX, offsetY: offsetY, presetID: selectedPresetID, array: array)
     }
 
-    /// So sánh nhanh hai trạng thái (bỏ qua nét/ảnh – chúng không đổi khi sửa thông số).
+    /// So sánh nhanh hai trạng thái (mảng nét chưa sửa dùng chung vùng nhớ nên so gần như tức thì).
     private func same(_ a: Snapshot, _ b: Snapshot) -> Bool {
         guard a.docWidth == b.docWidth, a.docHeight == b.docHeight, a.fileName == b.fileName,
-              a.presetID == b.presetID, a.offsetX == b.offsetX, a.offsetY == b.offsetY, a.layers.count == b.layers.count else { return false }
+              a.presetID == b.presetID, a.array == b.array, a.offsetX == b.offsetX, a.offsetY == b.offsetY, a.layers.count == b.layers.count else { return false }
         return zip(a.layers, b.layers).allSatisfy { x, y in
-            x.id == y.id && x.op == y.op && x.name == y.name && x.enabled == y.enabled && x.power == y.power && x.speed == y.speed &&
+            x.id == y.id && x.op == y.op && x.cut == y.cut && x.text == y.text && x.raster?.rect == y.raster?.rect && x.polylines == y.polylines && x.name == y.name && x.enabled == y.enabled && x.power == y.power && x.speed == y.speed &&
             x.passes == y.passes && x.minPower == y.minPower && x.grayCurve == y.grayCurve &&
             x.brightness == y.brightness && x.contrast == y.contrast && x.gamma == y.gamma && x.negative == y.negative &&
             x.powerContrast == y.powerContrast && x.whiteClip == y.whiteClip &&
@@ -82,6 +90,7 @@ final class ProjectModel: ObservableObject {
     /// Gom các thay đổi liên tiếp (kéo thanh trượt, gõ chữ…) thành một bước hoàn tác.
     private func noteChange() {
         revision &+= 1
+        cached = nil
         guard !restoring, let base = committed else { return }
         hasPending = !same(snapshot(), base)
         updateHistoryFlags()
@@ -106,7 +115,7 @@ final class ProjectModel: ObservableObject {
     private func restore(_ s: Snapshot) {
         restoring = true
         layers = s.layers; docWidth = s.docWidth; docHeight = s.docHeight
-        fileName = s.fileName; offsetX = s.offsetX; offsetY = s.offsetY
+        fileName = s.fileName; offsetX = s.offsetX; offsetY = s.offsetY; array = s.array
         if let id = s.presetID, presets.contains(where: { $0.id == id }) { selectedPresetID = id }
         restoring = false
         committed = s
@@ -195,10 +204,39 @@ final class ProjectModel: ObservableObject {
     /// Xoá hết các lớp (đóng file). Có thể hoàn tác.
     func clearAll() {
         layers = []; docWidth = 0; docHeight = 0; fileName = "Chưa mở file"
+        array = ArraySpec(); align = nil; projectURL = nil
+    }
+
+    /// Thiết kế như sẽ chạy (đã nhân bản), khung bao và bộ sinh G-code. Chỉ tính lại khi có thay đổi.
+    struct Job { var layers: [LaserLayer], builder: GCodeBuilder, bounds: CGRect? }
+    private var cached: Job?
+    var job: Job {
+        if let c = cached { return c }
+        let a = Self.arranged(layers, height: docHeight, array: array, content: Self.content(layers))
+        var b = builder; b.docHeight = a.height
+        let j = Job(layers: a.layers, builder: b, bounds: b.bounds(a.layers))
+        cached = j
+        scheduleEstimate()
+        return j
+    }
+
+    /// Phút chạy ước tính bằng mô phỏng gia tốc thật của máy. nil = đang tính.
+    @Published private(set) var minutes: Double?
+    private var estimateID = 0
+    private func scheduleEstimate() {
+        estimateID += 1
+        let id = estimateID
+        Task {
+            try? await Task.sleep(nanoseconds: 500_000_000)        // chờ người dùng chỉnh xong
+            guard id == estimateID, let j = cached else { return }
+            let m = await Task.detached(priority: .utility) { GCodeSim(j.builder.build(j.layers), rapid: j.builder.rapid, accel: j.builder.accel).total / 60 }.value
+            if id == estimateID { minutes = m }
+        }
     }
 
     var builder: GCodeBuilder {
         var b = GCodeBuilder(docHeight: docHeight, offsetX: offsetX, offsetY: offsetY)
+        b.align = align
         b.airOn = airCommand; b.airEnabled = airEnabled
         // tốc độ / gia tốc trục X thật của máy, đọc được ở lần kết nối gần nhất
         let d = UserDefaults.standard
@@ -215,6 +253,7 @@ final class ProjectModel: ObservableObject {
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         let ext = url.pathExtension.lowercased()
         do {
+            if ext == ProjectFile.ext { try openProject(url); return }
             if VectorImport.extensions.contains(ext) { importVector(url); return }
             if ext == "svg" { try openSVG(url) } else { try openImage(url) }
             fileName = url.lastPathComponent
@@ -222,6 +261,39 @@ final class ProjectModel: ObservableObject {
             notice = error.localizedDescription
         }
     }
+
+    // MARK: File dự án
+
+    private func openProject(_ url: URL) throws {
+        let p = try ProjectFile.decode(Data(contentsOf: url))
+        newDocument()
+        if let m = presets.first(where: { $0.name == p.material }) { selectedPresetID = m.id }
+        layers = p.layers; docWidth = p.docWidth; docHeight = p.docHeight
+        offsetX = p.offsetX; offsetY = p.offsetY; array = p.array
+        fileName = url.lastPathComponent; projectURL = url
+    }
+
+    /// Lưu dự án. `ask` = luôn hỏi tên file.
+    func saveProject(ask: Bool = false) {
+        guard !layers.isEmpty else { return }
+        var url = projectURL
+        if ask || url == nil {
+            let p = NSSavePanel()
+            p.nameFieldStringValue = ((fileName as NSString).deletingPathExtension) + "." + ProjectFile.ext
+            p.allowedContentTypes = [UTType(filenameExtension: ProjectFile.ext) ?? .json]
+            guard p.runModal() == .OK, let u = p.url else { return }
+            url = u
+        }
+        guard let url else { return }
+        do {
+            let f = ProjectFile(docWidth: docWidth, docHeight: docHeight, offsetX: offsetX, offsetY: offsetY, material: currentPreset?.name, array: array, layers: layers)
+            try f.encoded().write(to: url, options: .atomic)
+            projectURL = url; fileName = url.lastPathComponent
+        } catch { notice = "Không lưu được dự án: \(error.localizedDescription)" }
+    }
+
+    /// Mở thiết kế mới: bỏ những gì thuộc về file cũ.
+    private func newDocument() { array = ArraySpec(); align = nil; projectURL = nil }
 
     /// Đang đổi file (EPS, CDR… mất vài giây).
     @Published private(set) var importing: String?
@@ -257,10 +329,12 @@ final class ProjectModel: ObservableObject {
         var all = layers
         for i in all.indices {
             all[i].polylines = all[i].polylines.map { $0.map { CGPoint(x: $0.x * k, y: $0.y * k) } }
+            if let x = all[i].text?.xf { all[i].text?.xf = x.concatenating(CGAffineTransform(scaleX: k, y: k)) }
             if let r = all[i].raster {
                 all[i].raster = RasterItem(image: r.image, rect: r.rect.applying(CGAffineTransform(scaleX: k, y: k)))
             }
         }
+        align = nil
         docWidth *= k; docHeight *= k
         layers = all
     }
@@ -291,6 +365,7 @@ final class ProjectModel: ObservableObject {
                                   airAssist: d.name == "Cắt" || d.name.hasPrefix("Hằn") || d.name.hasPrefix("Đục"),
                                   stitch: d.name.hasPrefix("Đục"), op: .forColor(s.color)))
         }
+        newDocument()
         layers = out
         docWidth = doc.widthMM; docHeight = doc.heightMM
         if let p = currentPreset { apply(p) }
@@ -308,6 +383,7 @@ final class ProjectModel: ObservableObject {
         let dpi = (props?[kCGImagePropertyDPIWidth] as? Double) ?? 300
         let w = Double(img.width) / dpi * 25.4, h = Double(img.height) / dpi * 25.4
         let p = currentPreset
+        newDocument()
         layers = [LaserLayer(name: "Khắc ảnh", color: "IMAGE", kind: .image,
                              power: p?.imagePower ?? 30, speed: p?.imageSpeed ?? 3500, passes: 1,
                              raster: RasterItem(image: img, rect: CGRect(x: 0, y: 0, width: w, height: h)),
@@ -503,13 +579,13 @@ final class ProjectModel: ObservableObject {
         pendingStrip = builder.grayTestStrip(L)
     }
 
-    func gcode() -> [String] { builder.build(layers) }
+    func gcode() -> [String] { let j = job; return j.builder.build(j.layers) }
 
     /// Kiểm tra thiết kế nằm trong bàn 410×400. Toạ độ G-code là toạ độ làm việc (tính từ gốc X0 Y0);
     /// cộng WCO để ra toạ độ máy (0,0 = chỗ đầu laser lúc bật nguồn – nên để ở góc trước-trái khi bật máy).
     func fitsBed(wcoX: Double = 0, wcoY: Double = 0) -> Bool {
-        guard let b = builder.bounds(layers) else { return true }
-        let e = 0.5
+        guard let b = job.bounds else { return true }
+        let e = 0.5 - (layers.filter { $0.enabled && $0.op == .cut }.map(\.cut.margin).max() ?? 0)     // vào dao, bù vết cắt chạy ra ngoài hình
         return b.minX + wcoX >= -e && b.minY + wcoY >= -e && b.maxX + wcoX <= bedW + e && b.maxY + wcoY <= bedH + e
     }
 

@@ -32,8 +32,13 @@ struct LaserDaApp: App {
                 .background(WindowReader { appDelegate.attach($0) })
         }
         .commands {
-            CommandGroup(replacing: .newItem) { }
+            CommandGroup(replacing: .newItem) {
+                Button("Mở…") { NotificationCenter.default.post(name: .openFile, object: nil) }.keyboardShortcut("o", modifiers: .command)
+            }
             CommandGroup(replacing: .saveItem) {
+                Button("Lưu dự án") { project.saveProject() }.keyboardShortcut("s", modifiers: .command)
+                Button("Lưu dự án thành…") { project.saveProject(ask: true) }.keyboardShortcut("s", modifiers: [.command, .shift])
+                Divider()
                 Button("Ẩn cửa sổ") {
                     // cửa sổ phụ (nếu có) thì đóng bình thường
                     if let k = NSApp.keyWindow, k !== appDelegate.mainWindow { k.performClose(nil) } else { appDelegate.hideWindow() }

@@ -34,6 +34,10 @@ Nếu Xcode đòi giấy phép: đặt `DEVELOPER_DIR=/Library/Developer/Command
 | `LineStreamer.swift` | Gửi kiểu đếm ký tự (bộ đệm 128 byte), chạy trên `port.queue` |
 | `JobRecovery.swift` | Lưu tiến trình, dựng G-code chạy tiếp |
 | `VectorImport.swift` | Đọc PDF, AI, EPS, DXF, PLT, CDR → `SVGDocument`; gọi Ghostscript / Inkscape nếu có, chạy ở luồng nền |
+| `Geometry.swift` | `CutOptions`, `ArraySpec`, `TextSpec`; bù vết cắt, đường song song, chữ, dò nét |
+| `GCodeSim.swift` | Mô phỏng GRBL: thời gian, xem trước, thời gian còn lại |
+| `ProjectTools.swift`, `ProjectFile.swift` | Nhân bản, biến đổi, căn 2 dấu; đọc / ghi `.laserapp` |
+| `AdvancedViews.swift` | Giao diện công cụ nâng cao (`so-sanh.sh` bỏ qua file này) |
 | `SVGParser.swift`, `SerialPort.swift` | Đọc SVG, cổng USB |
 | `ContentView.swift` | Toàn bộ giao diện chính |
 | `MainWindow.swift` | Nút X chỉ ẩn cửa sổ, bấm Dock hiện lại |
@@ -44,6 +48,8 @@ Nếu Xcode đòi giấy phép: đặt `DEVELOPER_DIR=/Library/Developer/Command
 - Hình bên trong cắt trước viền ngoài.
 - Lỗ may bắt đầu ở điểm cao nhất và chia đều chu vi, để mặt trước và mặt sau đối xứng gương trùng lỗ. Tối ưu chỉ được đổi điểm bắt đầu của từng lỗ, không đổi vị trí lỗ.
 - `JobRecovery.resumeLines` chỉ hiểu dòng bắt đầu bằng `G`/`M`; đổi cú pháp G-code thì phải sửa theo.
+- Chạy, khung, xem trước phải dùng `project.job` (đã nhân bản, có căn), không dùng thẳng `project.layers`.
+- `CutOptions` mặc định phải cho G-code y như trước; trường mới của lớp có giá trị mặc định thì file `.laserapp` cũ tự đọc được.
 - G-code tạo lúc bấm Bắt đầu; đổi thông số khi đang chạy không ảnh hưởng job đó.
 
 ## Kiểm tra
@@ -54,7 +60,7 @@ Tools/kiem-tra/so-sanh.sh <commit cũ> file1.svg file2.svg
 Script in thời gian mô phỏng từng lớp, kiểm tra thứ tự trong/ngoài, chạy tiếp giữa chừng và so từng đoạn đốt. Thời gian chỉ để so sánh giữa hai bản. Dự án chưa có unit test.
 
 ## Giới hạn đã biết
-- "≈ phút" (`estimateMinutes`) không tính tối ưu đường chạy; với lớp nét còn bỏ qua thời gian di chuyển.
+- "≈ phút" lấy từ `GCodeSim`, chưa tính độ trễ USB và bộ đệm 16 đoạn của GRBL.
 - Chưa thử đóng cửa sổ khi đang toàn màn hình.
 - Tạm dừng với M3: GRBL gốc mặc định tắt laser khi hãm (`DISABLE_LASER_DURING_HOLD`), nhưng chưa xác nhận trên firmware S10. Chú thích trong `stopJob` còn viết theo M4.
 - `<text>` trong SVG bị bỏ qua.

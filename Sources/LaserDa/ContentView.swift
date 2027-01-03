@@ -11,6 +11,9 @@ struct ContentView: View {
     @LState private var confirmStart = false
     @LState private var keyMonitor: KeyJogMonitor? = nil
     @LState private var showResume = false
+    @LState private var tool: ToolSheet? = nil
+    @AppStorage("advancedCut") private var advanced = true
+    @AppStorage("frameHull") private var frameHull = false
 
     var body: some View {
         HSplitView {
@@ -22,9 +25,16 @@ struct ContentView: View {
                     Divider()
                 }
                 toolbar
+                if grbl.jobRunning { LiveBar() }
+                Divider()
+                infoBar
                 Divider()
                 BedPreview()
                     .padding(10)
+                    .dropDestination(for: URL.self) { urls, _ in
+                        guard let u = urls.first, !grbl.jobRunning else { return false }
+                        project.open(url: u); return true
+                    }
                 Divider()
                 ConsoleView()
                     .frame(height: 170)
@@ -50,6 +60,12 @@ struct ContentView: View {
             Text("Dải 10 ô 8 × 8 mm (98 × 8 mm) từ nhạt tới đen, đặt tại gốc + lề, dùng thông số của lớp ảnh.\nĐeo kính bảo hộ, lấy nét trước. So từng ô với tông trong ảnh rồi chỉnh bảng 5 mức.")
         }
         .sheet(isPresented: $showResume) { ResumeSheet() }
+        .sheet(item: $tool) { ToolSheetView(sheet: $0).environmentObject(project).environmentObject(grbl) }
+        .onReceive(NotificationCenter.default.publisher(for: .openTool)) { n in tool = n.object as? ToolSheet }
+        .onReceive(NotificationCenter.default.publisher(for: .openFile)) { _ in importing = true }
+        // gốc đổi thì phép căn 2 dấu không còn đúng
+        .onChange(of: grbl.wcoX) { _ in project.align = nil }
+        .onChange(of: grbl.wcoY) { _ in project.align = nil }
         .overlay { imagePreviewModal }
         .alert("Bắt đầu chạy laser?", isPresented: $confirmStart) {
             Button("Huỷ", role: .cancel) { }
@@ -60,7 +76,7 @@ struct ContentView: View {
         .onAppear {
             if keyMonitor == nil { keyMonitor = KeyJogMonitor(grbl: grbl) }
             // mở file truyền khi chạy app: open LASERAPP.app --args /đường/dẫn/file.svg
-            if let path = CommandLine.arguments.dropFirst().first(where: { ["svg", "png", "jpg", "jpeg"].contains(URL(fileURLWithPath: $0).pathExtension.lowercased()) }),
+            if let path = CommandLine.arguments.dropFirst().first(where: { (["svg", "png", "jpg", "jpeg", ProjectFile.ext] + VectorImport.extensions).contains(URL(fileURLWithPath: $0).pathExtension.lowercased()) }),
                FileManager.default.fileExists(atPath: path) {
                 project.open(url: URL(fileURLWithPath: path))
             }
@@ -115,23 +131,11 @@ struct ContentView: View {
         .background(Color.orange.opacity(0.12))
     }
 
-    /// SVG, ảnh và mọi định dạng vector đọc được.
-    private static let fileTypes: [UTType] = [.svg, .png, .jpeg, .pdf]
-        + VectorImport.extensions.flatMap { UTType.types(tag: $0, tagClass: .filenameExtension, conformingTo: nil) }
-
-    private var toolbar: some View {
-        HStack(spacing: 10) {
-            Button { importing = true } label: { Image(systemName: "folder") }
-                .help("Mở SVG, EPS, AI, PDF, DXF, PLT, CDR… hoặc ảnh PNG / JPG").fixedSize()
-            if let f = project.importing {
-                ProgressView().controlSize(.small)
-                Text("Đang đọc \(f)…").font(.caption).foregroundStyle(.secondary).lineLimit(1).layoutPriority(-1)
-            }
-            // tên file co lại trước tiên để các nút không bị cắt chữ
-            Text(project.fileName).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                .layoutPriority(-1)
-            Spacer(minLength: 0)
-            if let b = project.builder.bounds(project.layers) {
+    /// Dòng thông tin: kích thước, thời gian, cảnh báo, chế độ đang bật. Tách khỏi thanh nút để nút DỪNG không bao giờ bị che.
+    private var infoBar: some View {
+        HStack(spacing: 8) {
+            Text(project.fileName).truncationMode(.middle).layoutPriority(-1)      // co lại trước tiên
+            if let b = project.job.bounds {
                 Text(String(format: "%.0f×%.0f mm", b.width, b.height)).monospacedDigit().fixedSize()
                 if !project.fitsBed(wcoX: grbl.wcoX, wcoY: grbl.wcoY) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
@@ -142,8 +146,8 @@ struct ContentView: View {
                 Image(systemName: "flame.fill").foregroundStyle(.red)
                     .help("Tốc độ cắt < 200 mm/phút ở công suất cao – dễ cháy")
             }
-            Text(grbl.jobRunning ? String(format: "%.0f %%", grbl.progress * 100)
-                                 : String(format: "≈ %.0f phút", project.builder.estimateMinutes(project.layers)))
+            Text(grbl.jobRunning ? String(format: "%.0f %%", grbl.progress * 100) + (grbl.remaining.map { " · còn \(SimulationSheet.clock($0))" } ?? "")
+                                 : (project.layers.isEmpty ? "" : project.minutes.map { $0 < 10 ? String(format: "≈ %.1f phút", $0) : String(format: "≈ %.0f phút", $0) } ?? "…"))
                 .foregroundStyle(.secondary).monospacedDigit().fixedSize()
             if grbl.isConnected && (grbl.state == .run || grbl.state == .hold || grbl.ovSpindle != 100) {
                 // công suất máy đang dùng thật (S trong báo cáo trạng thái GRBL)
@@ -155,12 +159,48 @@ struct ContentView: View {
                 Button(String(format: "Công suất máy %d %% – Đặt lại 100 %%", grbl.ovSpindle)) { grbl.resetSpindleOverride() }
                     .foregroundStyle(.red).fixedSize()
             }
+            if project.array.isOn {
+                Label("Nhân bản \(project.array.cols) × \(project.array.rows)", systemImage: "square.grid.3x2")
+                Button("Sửa…") { tool = .array }
+                Button("Bỏ") { project.array = ArraySpec() }
+            }
+            if project.align != nil {
+                Label("Đang căn theo 2 dấu trên bản in", systemImage: "scope").foregroundStyle(.blue)
+                Button("Bỏ căn") { project.align = nil }
+            }
+            Spacer(minLength: 0)
+        }
+        .lineLimit(1).controlSize(.small).font(.caption).padding(.horizontal, 10).padding(.vertical, 4)
+    }
+
+    private func runFrame() {
+        let j = project.job
+        guard let b = j.bounds else { return }
+        if frameHull { grbl.framePath(GCodeBuilder.simplify(Geometry.hull(j.builder.outline(j.layers)), tolerance: 0.3), powerPercent: 1) }
+        else { grbl.frame(minX: b.minX, minY: b.minY, maxX: b.maxX, maxY: b.maxY, powerPercent: 1) }
+    }
+
+    /// SVG, ảnh và mọi định dạng vector đọc được.
+    private static let fileTypes: [UTType] = [.svg, .png, .jpeg, .pdf]
+        + (VectorImport.extensions + [ProjectFile.ext]).flatMap { UTType.types(tag: $0, tagClass: .filenameExtension, conformingTo: nil) }
+
+    private var toolbar: some View {
+        HStack(spacing: 10) {
+            Button { importing = true } label: { Image(systemName: "folder") }
+                .help("Mở dự án, SVG, EPS, AI, PDF, DXF, PLT, CDR… hoặc ảnh PNG / JPG (⌘O, hoặc kéo thả file vào bàn)").fixedSize()
+            Button { project.saveProject() } label: { Image(systemName: "square.and.arrow.down") }
+                .help("Lưu dự án kèm mọi thông số (⌘S)").fixedSize().disabled(project.layers.isEmpty)
+            ToolMenu(sheet: $tool, advanced: $advanced)
+            if let f = project.importing {
+                ProgressView().controlSize(.small)
+                Text("Đang đọc \(f)…").font(.caption).foregroundStyle(.secondary).lineLimit(1).layoutPriority(-1)
+            }
+            Spacer(minLength: 0)
             Divider().frame(height: 20)
-            Button {
-                if let b = project.builder.bounds(project.layers) {
-                    grbl.frame(minX: b.minX, minY: b.minY, maxX: b.maxX, maxY: b.maxY, powerPercent: 1)
-                }
-            } label: { Label("Khung", systemImage: "viewfinder") }
+            Menu {
+                Picker("Kiểu khung", selection: $frameHull) { Text("Chữ nhật bao ngoài").tag(false); Text("Ôm sát hình").tag(true) }.pickerStyle(.inline)
+            } label: { Label("Khung", systemImage: "viewfinder") } primaryAction: { runFrame() }
+                .help("Chạy viền bao với laser 1 %. Bấm giữ hoặc bấm mũi tên để đổi kiểu khung")
                 .fixedSize()
                 .disabled(!grbl.isConnected || grbl.jobRunning || project.layers.isEmpty)
             if grbl.jobRunning {
@@ -416,6 +456,7 @@ struct MachinePanel: View {
             Text("mm").font(.caption)
         }
         .help("X / Y. 0 / 0 = thiết kế bắt đầu đúng tại gốc. Đặt vài mm nếu muốn chừa mép.")
+        AnchorGrid()
         Button { grbl.resetToBedCorner() } label: {
             Label("Về góc trước-trái bàn", systemImage: "arrow.down.left.circle").frame(maxWidth: .infinity)
         }
@@ -488,13 +529,15 @@ struct BedPreview: View {
 
     /// Khung bao thiết kế theo toạ độ máy (mm), đã cộng gốc làm việc.
     private var designBounds: CGRect? {
-        let b = project.builder
+        let j = project.job
+        if let c = j.bounds, project.layers.allSatisfy(\.enabled) { return c.offsetBy(dx: grbl.wcoX, dy: grbl.wcoY) }   // trường hợp thường gặp: đã tính sẵn
+        let b = j.builder
         var r: CGRect? = nil
         func add(_ p: CGPoint) {
             let q = CGPoint(x: p.x + grbl.wcoX, y: p.y + grbl.wcoY)
             r = r.map { $0.union(CGRect(origin: q, size: .zero)) } ?? CGRect(origin: q, size: .zero)
         }
-        for L in project.layers {
+        for L in j.layers {
             if let R = L.raster {
                 add(b.m(CGPoint(x: R.rect.minX, y: R.rect.minY)))
                 add(b.m(CGPoint(x: R.rect.maxX, y: R.rect.maxY)))
@@ -506,10 +549,10 @@ struct BedPreview: View {
 
     /// Các điểm để bắt dính khi đo (toạ độ máy): đỉnh nét, góc ảnh, tâm lỗ may, gốc X0 Y0.
     private func snapPoints() -> [CGPoint] {
-        let b = project.builder
+        let job = project.job, b = job.builder
         var out: [CGPoint] = [CGPoint(x: grbl.wcoX, y: grbl.wcoY)]
         func add(_ p: CGPoint) { let q = b.m(p); out.append(CGPoint(x: q.x + grbl.wcoX, y: q.y + grbl.wcoY)) }
-        for L in project.layers where L.enabled {
+        for L in job.layers where L.enabled {
             if let R = L.raster {
                 for p in [CGPoint(x: R.rect.minX, y: R.rect.minY), CGPoint(x: R.rect.maxX, y: R.rect.minY),
                           CGPoint(x: R.rect.minX, y: R.rect.maxY), CGPoint(x: R.rect.maxX, y: R.rect.maxY)] { add(p) }
@@ -810,14 +853,16 @@ struct DesignCanvas: View, Equatable {
             }
             ctx.stroke(Path(bed), with: .color(.gray), lineWidth: 1)
 
-            let b = project.builder
-            for L in project.layers.sorted(by: { $0.order < $1.order }) {
+            let job = project.job, b = job.builder
+            for L in job.layers.sorted(by: { $0.order < $1.order }) {
                 if let R = L.raster {
-                    let p0 = b.m(CGPoint(x: R.rect.minX, y: R.rect.maxY))
-                    let r = CGRect(origin: wpt(p0.x, p0.y + R.rect.height), size: CGSize(width: R.rect.width * k, height: R.rect.height * k))
-                    ctx.opacity = L.enabled ? 0.85 : 0.2
-                    ctx.draw(Image(decorative: R.image, scale: 1), in: r)
-                    ctx.opacity = 1
+                    // góc trên-trái ảnh và góc xoay (khi căn theo bản in)
+                    let p0 = b.m(R.rect.origin), p1 = b.m(CGPoint(x: R.rect.maxX, y: R.rect.minY)), o = wpt(p0.x, p0.y)
+                    let z = hypot(p1.x - p0.x, p1.y - p0.y) / max(1e-9, R.rect.width) * k
+                    var c = ctx
+                    c.translateBy(x: o.x, y: o.y); c.rotate(by: .radians(-atan2(p1.y - p0.y, p1.x - p0.x)))
+                    c.opacity = L.enabled ? 0.85 : 0.2
+                    c.draw(Image(decorative: R.image, scale: 1), in: CGRect(x: 0, y: 0, width: R.rect.width * z, height: R.rect.height * z))
                 }
                 if L.kind == .line && !L.stitch && L.lineMode != .line {
                     // khắc phủ / nét dày: tô vùng sẽ quét
@@ -924,7 +969,7 @@ struct MaterialPanel: View {
             .labelsHidden()
             Button { showTest = true } label: { Label("Thử vật liệu này…", systemImage: "square.grid.3x3") }
                 .controlSize(.small)
-                .disabled(!grbl.isConnected || grbl.jobRunning)
+                .disabled(grbl.jobRunning)
                 .help("Chạy lưới ô thử quanh thông số chuẩn để tìm số đẹp nhất")
         }
         .padding(10)
@@ -997,7 +1042,7 @@ struct LayersPanel: View {
                     .disabled(project.layers.isEmpty)
             }
             .padding(10)
-            if let b = project.builder.bounds(project.layers), b.width > 0.01, b.height > 0.01 { sizeRow(b) }
+            if let b = ProjectModel.content(project.layers.filter(\.enabled)), b.width > 0.01, b.height > 0.01 { sizeRow(b) }
             List {
                 ForEach(sortedIDs, id: \.self) { id in
                     if let L = project.layers.first(where: { $0.id == id }) {
@@ -1045,6 +1090,8 @@ struct LayerRow: View {
     @LState private var showAdjust = false
     @LState private var showScan = false
     @LState private var showDetail = false
+    @LState private var showCut = false
+    @AppStorage("advancedCut") private var advanced = true
 
     private func adjustRow(_ title: String, _ v: Binding<Double>, _ r: ClosedRange<Double>, _ step: Double, help: String) -> some View {
         HStack {
@@ -1227,7 +1274,27 @@ struct LayerRow: View {
                 }
             }
             .font(.caption)
+            if !showDetail, let n = cutNote { Text("Nâng cao: " + n).font(.caption).foregroundStyle(.blue).lineLimit(1) }
         }
+    }
+
+    /// Tuỳ chọn nâng cao đang bật, hiện cả khi mục đang đóng.
+    private var cutNote: String? {
+        let c = layer.cut
+        var n: [String] = []
+        if layer.kind == .line && !layer.stitch {
+            if layer.lineMode == .line {
+                if c.kerf > 0 { n.append("bù \(String(format: "%g", c.kerf))") }
+                if c.tabs > 0 { n.append("\(c.tabs) cầu nối") }
+                if c.dashed { n.append("chấm") }
+                if c.overcut > 0 { n.append("cắt lố") }
+                if c.leadIn > 0 { n.append("vào dao") }
+            } else {
+                if c.scanAngle != 0 { n.append("\(Int(c.scanAngle))°") }
+                if c.crossHatch { n.append("2 lượt") }
+            }
+        }
+        return n.isEmpty ? nil : n.joined(separator: ", ")
     }
 
     @ViewBuilder private var details: some View {
@@ -1268,6 +1335,7 @@ struct LayerRow: View {
             Toggle(project.airEnabled ? "Thổi khí khi chạy lớp này" : "Thổi khí (đang tắt – bật \"Máy có khí thổi tự động\" ở cột trái)",
                    isOn: $layer.airAssist).font(.caption).disabled(!project.airEnabled)
             if layer.kind == .line { lineControls }
+            if advanced { Accordion("Nâng cao", isOpen: $showCut, note: cutNote) { CutOptionsView(layer: $layer) } }
             if layer.kind == .image {
                 HStack {
                     Picker("Dither", selection: $layer.dither) {
@@ -1328,6 +1396,12 @@ struct LayerRow: View {
         Button { project.moveLayer(id, by: 1) } label: { Label("Xuống dưới (chạy muộn hơn)", systemImage: "arrow.down") }
             .disabled(!project.canMoveLayer(id, by: 1))
         Divider()
+        if layer.text != nil {
+            Button { NotificationCenter.default.post(name: .openTool, object: ToolSheet.text(id)) } label: { Label("Sửa chữ…", systemImage: "character.cursor.ibeam") }
+        }
+        if layer.kind == .image {
+            Button { NotificationCenter.default.post(name: .openTool, object: ToolSheet.trace(id)) } label: { Label("Dò nét thành đường cắt…", systemImage: "scribble") }
+        }
         Button { project.duplicateLayer(id) } label: { Label("Nhân đôi lớp", systemImage: "plus.square.on.square") }
         Button { project.resetLayer(id) } label: { Label("Về số chuẩn của vật liệu", systemImage: "arrow.counterclockwise") }
         Divider()
@@ -1725,6 +1799,7 @@ struct ConsoleView: View {
                 TextField("Lệnh G-code / GRBL (vd: $$, $X, G0 X10)", text: $cmd)
                     .onSubmit(sendCmd)
                 Button("Gửi", action: sendCmd).disabled(!grbl.isConnected)
+                MacroMenu()
             }
             .padding([.horizontal, .bottom], 6)
         }
@@ -1745,7 +1820,13 @@ struct TestGridSheet: View {
     @EnvironmentObject var grbl: GrblController
     @EnvironmentObject var project: ProjectModel
     @Environment(\.dismiss) private var dismiss
-    @LState private var mode: GCodeBuilder.TestMode = .engrave
+    /// Bài thử: lưới công suất × tốc độ (khắc / cắt), khoảng dòng, bề rộng vết cắt.
+    private enum Kind: String, CaseIterable { case engrave = "Khắc", cut = "Cắt", interval = "Khoảng dòng", kerf = "Vết cắt" }
+    @LState private var kind = Kind.engrave
+    private var mode: GCodeBuilder.TestMode { kind == .cut ? .cut : .engrave }
+    @LState private var dMin = 127.0
+    @LState private var dMax = 317.0
+    @LState private var measured = 99.0
     @LState private var pMin = 10.0
     @LState private var pMax = 50.0
     @LState private var sMin = 1000.0
@@ -1780,10 +1861,56 @@ struct TestGridSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Thử vật liệu: \(project.currentPreset?.name ?? "–")").font(.title3.bold())
                 .onAppear { prefill() }
-                .onChange(of: mode) { _ in prefill() }
-            Picker("Kiểu thử", selection: $mode) {
-                ForEach(GCodeBuilder.TestMode.allCases) { Text($0.rawValue).tag($0) }
+                .onChange(of: kind) { _ in prefill() }
+            Picker("Bài thử", selection: $kind) {
+                ForEach(Kind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented)
+            switch kind {
+            case .engrave, .cut: powerGrid
+            case .interval:
+                HStack {
+                    Text("Từ"); NumberField(value: $dMin, range: 50...500, width: 50)
+                    Text("tới"); NumberField(value: $dMax, range: 50...500, width: 50); Text("dpi")
+                    Stepper("\(cols) ô", value: $cols, in: 2...10)
+                }
+                Text("Các ô khắc cùng công suất và tốc độ chuẩn Khắc mảng của vật liệu, chỉ khác khoảng dòng. Số trên ô là dpi. Chọn ô phủ kín mà không bị cháy đậm, rồi nhập dpi đó vào lớp.")
+                    .font(.caption).foregroundStyle(.secondary)
+            case .kerf:
+                Text("Cắt một thanh 100 × 15 mm thành 10 miếng bằng số chuẩn Cắt đứt. Xếp khít 10 miếng thành hàng, đo cả hàng bằng thước kẹp rồi nhập số đo.")
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Text("Đo được"); NumberField(value: $measured, range: 90...100, step: 0.01, width: 56); Text("mm")
+                    Text(String(format: "→ vết cắt %.2f mm", (100 - measured) / 10)).bold()
+                    Button("Ghi vào lớp Cắt đứt") {
+                        for i in project.layers.indices where project.layers[i].op == .cut { project.layers[i].cut.kerf = ((100 - measured) * 10).rounded() / 100 }
+                        dismiss()
+                    }.disabled(!project.layers.contains { $0.op == .cut })
+                }
+            }
+            HStack {
+                Spacer()
+                Button("Huỷ") { dismiss() }
+                Button("Chạy bảng thử") {
+                    let p = project.currentPreset, b = project.builder
+                    if kind == .interval, let q = p?.standard(.fill) {
+                        grbl.startJob(b.intervalTest(dpis: steps(dMin, dMax, cols), power: q.power, speed: q.speed), name: "Thử khoảng dòng"); dismiss(); return
+                    }
+                    if kind == .kerf, let q = p?.standard(.cut) {
+                        grbl.startJob(b.kerfTest(power: q.power, speed: q.speed, passes: q.passes, air: air), name: "Đo vết cắt"); dismiss(); return
+                    }
+                    let g = project.builder.testGrid(mode: mode, powers: steps(pMin, pMax, cols),
+                                                     speeds: steps(sMin, sMax, rows), cell: cell,
+                                                     passes: passes, air: air)
+                    grbl.startJob(g, name: "Bảng thử vật liệu"); dismiss()
+                }.buttonStyle(.borderedProminent)
+                    .disabled(!grbl.canJog || (kind == .kerf && project.currentPreset?.standard(.cut).power == 0))
+            }
+        }
+        .padding(20)
+        .frame(width: 560)
+    }
+
+    @ViewBuilder private var powerGrid: some View {
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
                 GridRow { Text("Công suất (%)"); TextField("", value: $pMin, format: .number).frame(width: 60)
                           Text("→"); TextField("", value: $pMax, format: .number).frame(width: 60)
@@ -1797,24 +1924,16 @@ struct TestGridSheet: View {
             let w = Double(cols) * (cell + 3) - 3, h = Double(rows) * (cell + 3) - 3
             Text(String(format: "Kích thước lưới: %.0f × %.0f mm, bắt đầu tại X %.0f Y %.0f (ô Vị trí thiết kế).", w, h, project.offsetX, project.offsetY))
                 .font(.caption)
-            Text("Đọc kết quả: cột trái → phải = công suất tăng; hàng dưới → trên = tốc độ tăng. Vạch chữ L đánh dấu góc gốc. Nhập ô đẹp nhất vào Tinh chỉnh của lớp rồi bấm Thử đạt – lưu làm chuẩn.")
+            Text("Đọc kết quả: cột trái → phải = công suất tăng; hàng dưới → trên = tốc độ tăng. Số khắc cạnh lưới là công suất (trên) và tốc độ (phải). Nhập ô đẹp nhất vào Tinh chỉnh của lớp rồi bấm Thử đạt – lưu làm chuẩn.")
                 .font(.caption).foregroundStyle(.secondary)
             if mode == .cut && sMin < 200 {
                 Label("Tốc độ cắt dưới 200 mm/phút dễ làm gỗ/giấy bắt lửa – không rời máy.", systemImage: "flame.fill")
                     .foregroundStyle(.red).font(.caption)
             }
-            HStack {
-                Spacer()
-                Button("Huỷ") { dismiss() }
-                Button("Chạy bảng thử") {
-                    let g = project.builder.testGrid(mode: mode, powers: steps(pMin, pMax, cols),
-                                                     speeds: steps(sMin, sMax, rows), cell: cell,
-                                                     passes: passes, air: air)
-                    grbl.startJob(g, name: "Bảng thử vật liệu"); dismiss()
-                }.buttonStyle(.borderedProminent)
-            }
-        }
-        .padding(20)
-        .frame(width: 560)
     }
+}
+
+extension Notification.Name {
+    static let openTool = Notification.Name("laserapp.openTool")
+    static let openFile = Notification.Name("laserapp.openFile")
 }

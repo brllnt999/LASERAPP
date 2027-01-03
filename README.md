@@ -72,6 +72,39 @@ Có thể **xuất G-code** (nút ⇪) để chạy bằng phần mềm khác.
 - File tải trên mạng thường có cỡ rất nhỏ: sửa ô **Kích thước** trên danh sách lớp, cả hình phóng / thu theo tỉ lệ.
 - Chưa đọc: DWG (lưu lại thành DXF), DXF nhị phân, HATCH và chữ trong DXF, PLT nén (PE), mảng chuyển màu. Hình bị mặt nạ (clip) che được giữ nguyên cả hình, app có báo.
 
+## 4c. Công cụ nâng cao
+Nút 🔧 **Công cụ** trên thanh trên, và mục **Tinh chỉnh → Nâng cao** trong từng lớp. Không cần thì tắt *Hiện tuỳ chọn cắt nâng cao* trong Công cụ cho gọn.
+
+**Cả thiết kế**
+
+| Công cụ | Dùng để |
+|---|---|
+| Chữ, số thứ tự | Chữ từ phông trên máy. `{n}` / `{nnn}` tự tăng số theo từng bản nhân bản, `{ngay}` = ngày hôm nay. Sửa lại được ở menu ⋯ của lớp |
+| Hình chữ nhật, hình tròn | Vẽ nhanh nhãn, thẻ, kèm đường khâu quanh mép |
+| Đường song song mép | Tạo đường khâu / hằn cách mép cắt một khoảng đều |
+| Nhân bản thành lưới | Nhiều bản trên một tấm, có *Xếp kín tấm*. Bản gốc vẫn là một, sửa một lần đổi hết |
+| Xoay, lật | Xoay 90° / 45°, lật gương để cắt từ mặt sau da (lỗ xiên tự đổi chiều) |
+| Xoá nét vẽ trùng | Bỏ nét chồng lên nhau, tránh cắt hai lần một chỗ |
+| Mô phỏng | Xem trước đường chạy, chỗ đốt, thời gian |
+| In rồi cắt | Căn theo 2 dấu xanh lá `#00E000` đã in cùng hình: đưa chấm laser vào từng dấu, app tự bù góc lệch và vị trí |
+| Dò nét thành đường cắt | Menu ⋯ của lớp ảnh: logo, hình bóng → đường cắt |
+
+**Từng lớp** (mặc định tắt hết)
+
+| Tuỳ chọn | Dùng để |
+|---|---|
+| Bù vết cắt | Miếng cắt ra đúng kích thước. Đo ở Thử vật liệu → *Vết cắt* |
+| Cầu nối | Chừa vài chỗ để miếng không rơi, xê dịch. Các lần cắt lặp lại chừa đúng chỗ cũ |
+| Đường chấm | Bấm gấp giấy rô ki, đường xé |
+| Cắt lố | Chạy quá điểm đầu để chỗ nối chắc chắn đứt |
+| Vào dao | Bắt đầu từ phần bỏ đi, không để chấm cháy trên mép. Chừa chỗ quanh hình |
+| Hướng quét, quét 2 lượt | Khắc mảng nghiêng theo góc, hoặc hai lượt vuông góc cho nền đều |
+| Vị trí lớp | Dời riêng một lớp |
+
+**Khi máy đang chạy**: thanh *Công suất / Tốc độ* chỉnh ±1 %, ±10 % ngay lập tức (10–200 %), bấm số % để về 100 %. Mỗi job mới tự về 100 %. Thời gian còn lại hiện cạnh số %.
+
+**Khác**: lưu dự án `.laserapp` kèm mọi thông số (⌘S), mở (⌘O hoặc kéo thả file vào bàn); *Khung* có kiểu ôm sát hình; *Lề và gốc khác* có 9 điểm đặt tại gốc (vd. tâm hình); *Lệnh nhanh* cạnh ô lệnh để lưu lệnh G-code hay dùng.
+
 ## 4b. Tạm dừng & chạy tiếp sau sự cố
 - **Tạm dừng / Tiếp tục**: nút cam/xanh trên thanh công cụ hoặc phím **Space**. Máy hãm êm, laser tắt, giữ nguyên vị trí.
 - **Lưu tiến trình**: lúc bắt đầu job app lưu G-code ra `~/Library/Application Support/LaserDa/resume.gcode`, rồi mỗi giây ghi tiến trình vào `resume.json`. Job xong thì tự xoá.
@@ -143,14 +176,17 @@ Số khởi điểm (công suất % / tốc độ mm/phút, thêm × số lần 
 ## 6. Bảng thử vật liệu
 Cột phải, dưới Vật liệu → **Thử vật liệu này…**: chọn khắc hoặc cắt, khoảng công suất, khoảng tốc độ, số hàng/cột.
 App chạy lưới ô vuông tại vị trí *Vị trí thiết kế trên bàn*. Cột trái → phải = công suất tăng; hàng dưới → trên = tốc độ tăng;
-vạch chữ L đánh dấu góc gốc. Chọn ô đẹp nhất rồi nhập vào lớp / lưu preset.
+số khắc cạnh lưới là công suất (trên) và tốc độ (phải). Chọn ô đẹp nhất rồi nhập vào lớp / lưu preset.
+
+Hai bài thử khác: **Khoảng dòng** (chọn dpi) và **Vết cắt** (cắt thanh 100 mm thành 10 miếng, xếp khít rồi đo để ra bề rộng vết cắt).
 
 **An toàn với gỗ & giấy:** app cảnh báo 🔥 khi lớp cắt chạy dưới 200 mm/phút ở công suất cao – gỗ, giấy dễ bắt lửa.
 Luôn bật khí thổi khi cắt gỗ, để sẵn bình chữa cháy và không rời máy.
 
 ## 7. Giới hạn bản 0.1
 - Chữ (`<text>`) trong SVG bị bỏ qua → đổi chữ sang đường cong (Object to Path) trước.
-- Chưa có: camera, trục xoay, sửa hình trong app.
+- Chưa có: camera, trục xoay, trục Z, vẽ tự do và sửa từng điểm trong app.
+- Thời gian là mô phỏng theo gia tốc của máy, chưa tính độ trễ cổng USB.
 - S10 không có công tắc hành trình → không dùng lệnh Home; gốc = vị trí khi bật máy hoặc nút *Đặt gốc*.
 
 ## 8. Cấu trúc mã
@@ -166,6 +202,10 @@ Luôn bật khí thổi khi cắt gỗ, để sẵn bình chữa cháy và khôn
 | `SVGParser.swift` | Đọc SVG: path/rect/circle/ellipse/line/polyline/polygon, transform, ảnh base64 |
 | `Job.swift` | Lớp, preset, sinh G-code (nét, lỗ may, khắc phủ, khắc ảnh) |
 | `ProjectModel.swift` | Mở file, áp preset, lưu preset, xuất G-code |
+| `Geometry.swift` | Bù vết cắt, đường song song, chữ, dò nét ảnh, bỏ nét trùng |
+| `GCodeSim.swift` | Mô phỏng G-code, thời gian |
+| `ProjectTools.swift`, `ProjectFile.swift` | Nhân bản, xoay lật, căn 2 dấu; file `.laserapp` |
+| `AdvancedViews.swift` | Giao diện các công cụ nâng cao |
 | `ContentView.swift` | Giao diện: bảng máy, xem trước bàn 410×400, danh sách lớp, console |
 
 Mở sẵn một file khi chạy app: `open LASERAPP.app --args /đường/dẫn/file.svg`
@@ -206,7 +246,7 @@ Khắc phủ / Nét dày dùng bộ khắc ảnh: khoảng dòng theo dpi, chạ
 
 **Công suất cố định (M3)** – bật sẵn cho lớp nét (đường, cắt, hằn, đục lỗ). Ở M4 (công suất động) GRBL giảm công suất theo tốc độ thực tế; nét cong gồm nhiều đoạn ngắn và lỗ may nhỏ làm máy chạy chậm nên ở công suất thấp laser có thể không phát tia. Khi dùng M3, mọi lệnh chạy không (G0) kèm S0 nên laser luôn tắt lúc di chuyển, kể cả khi máy tắt chế độ laser ($32=0).
 
-Lưu ý: G-code được tạo lúc bấm Bắt đầu – đổi công suất trong lúc máy đang chạy không ảnh hưởng tới job đang chạy.
+Lưu ý: G-code được tạo lúc bấm Bắt đầu – sửa lớp trong lúc máy đang chạy không ảnh hưởng tới job đang chạy. Muốn chỉnh job đang chạy thì dùng thanh Công suất / Tốc độ (mục 4c).
 
 
 **Tối ưu đường chạy** (tự động, không đổi hình / công suất / tốc độ khắc):

@@ -141,7 +141,7 @@ enum DitherMode: String, Codable, CaseIterable, Identifiable {
 }
 
 /// Một lớp gia công: nhóm nét cùng màu, hoặc một ảnh khắc.
-struct LaserLayer: Identifiable {
+struct LaserLayer: Identifiable, Codable {
     var id = UUID()
     var name: String
     var color: String
@@ -245,6 +245,8 @@ struct LaserLayer: Identifiable {
     var stitchFlip = false              // zíc zắc: đổi hàng nào đi trước
     /// Kiểu gia công chuẩn của lớp (xem `LaserOp`).
     var op: LaserOp = .engrave
+    var cut = CutOptions()              // bù vết cắt, cầu nối, đường chấm, hướng quét…
+    var text: TextSpec? = nil           // lớp chữ tạo trong app
 
     /// Các lỗ may (tâm + hướng đường may, toạ độ tài liệu) của lớp này.
     var stitchHoles: [(CGPoint, CGVector)] {
@@ -413,7 +415,13 @@ struct GCodeBuilder {
     var airOn: String = "M8"       // lệnh bật khí thổi (M8, hoặc M7 tuỳ bo mạch)
     var airEnabled = true          // máy có bộ khí thổi tự động
 
-    func m(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x + offsetX, y: docHeight - p.y + offsetY) }
+    /// Căn theo 2 điểm đã in (In rồi cắt): áp sau cùng lên toạ độ làm việc.
+    var align: CGAffineTransform? = nil
+
+    func m(_ p: CGPoint) -> CGPoint {
+        let q = CGPoint(x: p.x + offsetX, y: docHeight - p.y + offsetY)
+        return align.map { q.applying($0) } ?? q
+    }
     private func s(_ pct: Double) -> Int { Int((max(0, min(100, pct)) / 100 * sMax).rounded()) }
     private func f(_ v: Double) -> String { String(format: "%.3f", v) }
 
@@ -487,6 +495,23 @@ struct GCodeBuilder {
     }
 
     private func vectorFill(_ L: LaserLayer) -> [String] {
+        if L.cut.scanAngle != 0 || L.cut.crossHatch {
+            // xoay hình ngược lại, quét ngang như thường rồi xoay đường chạy về đúng hướng
+            guard let box = Geometry.box(L.polylines) else { return [] }
+            let c = CGPoint(x: box.midX, y: box.midY), C = CGPoint(x: c.x + offsetX, y: docHeight - c.y + offsetY)
+            func spin(_ o: CGPoint, _ a: Double) -> CGAffineTransform {
+                CGAffineTransform(translationX: -o.x, y: -o.y).concatenating(CGAffineTransform(rotationAngle: a)).concatenating(CGAffineTransform(translationX: o.x, y: o.y))
+            }
+            var out: [String] = []
+            for deg in L.cut.crossHatch ? [L.cut.scanAngle, L.cut.scanAngle + 90] : [L.cut.scanAngle] {
+                let a = deg * .pi / 180, t = spin(c, a)
+                var R = L
+                R.polylines = L.polylines.map { $0.map { $0.applying(t) } }
+                guard let T = Self.fillLayer(R) else { continue }
+                out += ["; \(L.lineMode.rawValue) – hướng quét \(Int(deg))°"] + raster(T, turn: spin(C, a))
+            }
+            return out
+        }
         guard let T = Self.fillLayer(L) else { return ["; \(L.name): không có hình khép kín để khắc phủ"] }
         return ["; \(L.lineMode.rawValue) – khoảng dòng \(String(format: "%.3f", T.lineInterval)) mm"] + raster(T)
     }
@@ -647,6 +672,7 @@ struct GCodeBuilder {
         // nối nét liền nhau, rồi luôn chạy tới nét gần nhất – hình bên trong trước, viền ngoài sau
         let polys = PathOptimizer.join(L.polylines.filter { $0.count >= 2 }
             .map { Self.simplify($0, tolerance: simplifyTolerance).map(m) })
+        if L.cut.changesPath && L.lineMode == .line { return advancedCut(L, polys) }
         var pos = CGPoint(x: offsetX, y: offsetY)
         let sv = s(L.power)
         out.append(L.constantPower ? "M3 S0" : "M4 S0")
@@ -666,6 +692,122 @@ struct GCodeBuilder {
         }
         out.append("M5 S0")
         return out
+    }
+
+    /// Cắt có bù vết cắt, cầu nối, đường chấm, vào dao, cắt lố. `raw` ở toạ độ máy.
+    private func advancedCut(_ L: LaserLayer, _ raw: [[CGPoint]]) -> [String] {
+        let o = L.cut, sv = s(L.power), st = s(min(o.tabPower, L.power)), polys = Geometry.kerf(raw, width: o.kerf)
+        let deep = Geometry.depths(polys)
+        // thứ tự chạy có thể đổi điểm đầu / chiều của hình, nên nhận lại hình bằng khung bao và độ dài
+        struct Info { var box: CGRect, len: Double, hole: Bool, tabs: [CGPoint] }
+        let infos = polys.indices.map { i -> Info in
+            let p = polys[i], len = Geometry.length(p), hole = deep[i] % 2 == 1
+            var tabs: [CGPoint] = []
+            if o.tabs > 0, Geometry.isClosed(p), !hole || o.tabInner, len > Double(o.tabs) * o.tabWidth * 4, len > 20 {
+                // vị trí cố định theo hình: các lần cắt lặp lại chừa đúng chỗ cũ
+                tabs = (0..<o.tabs).map { Self.point(p, at: len * (Double($0) + 0.5) / Double(o.tabs)) }
+            }
+            return Info(box: Geometry.box([p]) ?? .zero, len: len, hole: hole, tabs: tabs)
+        }
+        var out = [L.constantPower ? "M3 S0" : "M4 S0"], pos = CGPoint(x: offsetX, y: offsetY)
+        for pass in 0..<max(1, L.passes) {
+            for p in PathOptimizer.order(polys, from: &pos) {
+                let len = Geometry.length(p), b = Geometry.box([p]) ?? .zero, closed = Geometry.isClosed(p)
+                let info = infos.first { abs($0.len - len) < 1e-6 && abs($0.box.minX - b.minX) < 1e-6 && abs($0.box.minY - b.minY) < 1e-6 && abs($0.box.maxX - b.maxX) < 1e-6 && abs($0.box.maxY - b.maxY) < 1e-6 }
+                // các khoảng đổi công suất dọc theo nét: (từ, tới, S)
+                var spans: [(Double, Double, Int)] = []
+                if o.dashed {
+                    let n = max(1, ((len + (closed ? 0 : o.dashOff)) / (o.dashOn + o.dashOff)).rounded())
+                    let step = (len + (closed ? 0 : o.dashOff)) / n
+                    let on = step * o.dashOn / (o.dashOn + o.dashOff)
+                    if len > o.dashOn { spans = (0..<Int(n)).map { (Double($0) * step + on, min(len, Double($0 + 1) * step), 0) }.filter { $0.1 - $0.0 > 1e-6 } }
+                }
+                for c in info?.tabs ?? [] {
+                    let at = Self.locate(c, on: p), h = o.tabWidth / 2
+                    spans.append((max(0, at - h), min(len, at + h), st))
+                    if at < h { spans.append((len + at - h, len, st)) }
+                    if at + h > len { spans.append((0, at + h - len, st)) }
+                }
+                func power(_ x: Double) -> Int { spans.reduce(sv) { x > $1.0 && x < $1.1 ? min($0, $1.2) : $0 } }
+                // cắt nét tại các mốc đổi công suất
+                let marks = spans.flatMap { [$0.0, $0.1] }.sorted()
+                var path: [(CGPoint, Int)] = [], run = 0.0, k = 0
+                for (a, c) in zip(p, p.dropFirst()) {
+                    let l = hypot(c.x - a.x, c.y - a.y); var from = run
+                    while k < marks.count, marks[k] <= run + 1e-6 { k += 1 }
+                    while k < marks.count, marks[k] < run + l - 1e-6 {
+                        if marks[k] - from > 1e-6 {
+                            let f = (marks[k] - run) / l
+                            path.append((CGPoint(x: a.x + (c.x - a.x) * f, y: a.y + (c.y - a.y) * f), power((from + marks[k]) / 2)))
+                            from = marks[k]
+                        }
+                        k += 1
+                    }
+                    path.append((c, power((from + run + l) / 2))); run += l
+                }
+                var start = p[0]
+                if closed, pass == max(1, L.passes) - 1, o.overcut > 0, !o.dashed {
+                    var left = min(o.overcut, len)
+                    for (a, c) in zip(p, p.dropFirst()) where left > 1e-6 {
+                        let l = hypot(c.x - a.x, c.y - a.y), f = min(1, left / max(l, 1e-9))
+                        path.append((CGPoint(x: a.x + (c.x - a.x) * f, y: a.y + (c.y - a.y) * f), sv)); left -= l
+                    }
+                }
+                if closed, o.leadIn > 0, let q = Self.lead(p, length: o.leadIn, hole: info?.hole ?? false) {
+                    path.insert((p[0], sv), at: 0); start = q
+                }
+                out.append("G0 X\(f(start.x)) Y\(f(start.y))" + (L.constantPower ? " S0" : ""))
+                var last = -1
+                for (i, (q, sq)) in path.enumerated() {
+                    out.append("G1 X\(f(q.x)) Y\(f(q.y))" + (sq != last ? " S\(sq)" : "") + (i == 0 ? " F\(Int(L.speed))" : ""))
+                    last = sq
+                }
+            }
+        }
+        out.append("M5 S0")
+        return out
+    }
+
+    private static func point(_ p: [CGPoint], at d: Double) -> CGPoint {
+        var left = d
+        for (a, b) in zip(p, p.dropFirst()) {
+            let l = hypot(b.x - a.x, b.y - a.y)
+            if left <= l, l > 0 { return CGPoint(x: a.x + (b.x - a.x) * left / l, y: a.y + (b.y - a.y) * left / l) }
+            left -= l
+        }
+        return p[p.count - 1]
+    }
+
+    /// Vị trí (mm dọc theo nét) của điểm gần `c` nhất.
+    private static func locate(_ c: CGPoint, on p: [CGPoint]) -> Double {
+        var run = 0.0, best = (Double.infinity, 0.0)
+        for (a, b) in zip(p, p.dropFirst()) {
+            let dx = b.x - a.x, dy = b.y - a.y, l = hypot(dx, dy)
+            if l > 0 {
+                let t = max(0, min(1, ((c.x - a.x) * dx + (c.y - a.y) * dy) / (l * l)))
+                let d = hypot(a.x + dx * t - c.x, a.y + dy * t - c.y)
+                if d < best.0 - 1e-9 { best = (d, run + t * l) }
+            }
+            run += l
+        }
+        return best.1
+    }
+
+    /// Điểm vào dao: từ phía bỏ đi (ngoài viền ngoài, trong lòng lỗ). Không đủ chỗ thì rút ngắn, rồi bỏ.
+    private static func lead(_ p: [CGPoint], length: Double, hole: Bool) -> CGPoint? {
+        guard let q = p.dropFirst().first(where: { hypot($0.x - p[0].x, $0.y - p[0].y) > 1e-6 }) else { return nil }
+        let l = hypot(q.x - p[0].x, q.y - p[0].y), tx = (q.x - p[0].x) / l, ty = (q.y - p[0].y) / l
+        let side = (Geometry.area(p) > 0) != hole ? -1.0 : 1.0       // +1 = bên trái hướng chạy
+        // hướng vào: chéo từ sau tới; ở góc của lỗ không có chỗ thì chéo từ phía trước, rồi vuông góc
+        for k in [1, 0.5, 0.25] { for (u, v) in [(-0.7071, 0.7071), (0.7071, 0.7071), (0, 1)] {
+            let r = length * k
+            let s = CGPoint(x: p[0].x + (tx * u - ty * side * v) * r, y: p[0].y + (ty * u + tx * side * v) * r)
+            let ok = [0.02, 0.25, 0.5, 1].allSatisfy { h in
+                Geometry.contains(p, CGPoint(x: p[0].x + (s.x - p[0].x) * h, y: p[0].y + (s.y - p[0].y) * h)) == hole
+            }
+            if ok { return s }
+        } }
+        return nil
     }
 
     /// Gộp các đoạn ngắn gần thẳng hàng (Douglas–Peucker): giữ hình dạng trong sai số `tolerance`,
@@ -693,7 +835,15 @@ struct GCodeBuilder {
 
     // MARK: Ảnh
 
-    private func raster(_ L: LaserLayer) -> [String] {
+    /// `turn`: xoay cả đường quét (hướng quét nghiêng), ở toạ độ làm việc chưa căn.
+    private func raster(_ L: LaserLayer, turn: CGAffineTransform? = nil) -> [String] {
+        let post: CGAffineTransform? = turn == nil && align == nil ? nil : (turn ?? .identity).concatenating(align ?? .identity)
+        /// Không xoay thì chỉ ghi trục thay đổi (ngắn, chạy nhanh); xoay thì ghi cả X và Y.
+        func go(_ x: Double, _ y: Double, both: Bool) -> String {
+            guard let post else { return both ? "X\(f(x)) Y\(f(y))" : "X\(f(x))" }
+            let q = CGPoint(x: x, y: y).applying(post)
+            return "X\(f(q.x)) Y\(f(q.y))"
+        }
         guard let R = L.raster, let lv = Self.dither(L) else { return [] }
         let overscan = overscanFor(speed: L.speed)
         let (w, h, level) = lv
@@ -759,21 +909,21 @@ struct GCodeBuilder {
                     // chiều ngược: cộng bù lệch để 2 chiều quét khớp nhau
                     let x0 = left + (dir ? 0 : L.scanOffset), sign = dir ? 1.0 : -1.0
                     let runs: [PathOptimizer.Run] = dir ? row.runs : row.runs.reversed().map { (a: $0.b, b: $0.a, s: $0.s) }
-                    out.append("G0 X\(f(x0 + Double(runs[0].a) * step - sign * overscan)) Y\(f(y))")
+                    out.append("G0 \(go(x0 + Double(runs[0].a) * step - sign * overscan, y, both: true))")
                     var lastEnd: Int? = nil
                     for (a, b, sv) in runs {
                         if a != lastEnd {
                             // khoảng trắng rộng: vượt bằng chạy nhanh (laser tắt), về đúng tốc độ khắc trước khi đốt tiếp
                             if let e = lastEnd, Double(abs(a - e)) * step >= motion.minGap {
-                                out.append("G0 X\(f(x0 + Double(a) * step - sign * motion.settle)) S0")
+                                out.append("G0 \(go(x0 + Double(a) * step - sign * motion.settle, y, both: false)) S0")
                             }
-                            out.append("G1 X\(f(x0 + Double(a) * step)) S0")
+                            out.append("G1 \(go(x0 + Double(a) * step, y, both: false)) S0")
                         }
-                        out.append("G1 X\(f(x0 + Double(b) * step)) S\(sv)")
+                        out.append("G1 \(go(x0 + Double(b) * step, y, both: false)) S\(sv)")
                         lastEnd = b
                     }
                     let endX = x0 + Double(runs.last!.b) * step + sign * overscan
-                    out.append("G1 X\(f(endX)) S0")
+                    out.append("G1 \(go(endX, y, both: false)) S0")
                     pos = CGPoint(x: endX, y: y)
                     if L.bidirectional { dir.toggle() }
                 }
@@ -1124,6 +1274,10 @@ struct GCodeBuilder {
                 }
             }
         }
+        // nhãn: công suất (%) trên đầu mỗi cột, tốc độ (mm/phút) bên phải mỗi hàng
+        let top = offsetY + Double(speeds.count) * (cell + gap), right = offsetX + Double(powers.count) * (cell + gap)
+        for (c, pw) in powers.enumerated() { g += label(String(Int(pw)), x: offsetX + Double(c) * (cell + gap), y: top) }
+        for (r, sp) in speeds.enumerated() { g += label(String(Int(sp)), x: right, y: offsetY + Double(r) * (cell + gap) + cell / 2 - 1.2) }
         // vạch đánh dấu góc gốc (dưới-trái) = công suất thấp nhất, tốc độ chậm nhất
         g += ["G0 X\(f(offsetX - 3)) Y\(f(offsetY - 3))", "G1 X\(f(offsetX + 4)) Y\(f(offsetY - 3)) S\(s(30)) F2000",
               "G0 X\(f(offsetX - 3)) Y\(f(offsetY - 3))", "G1 X\(f(offsetX - 3)) Y\(f(offsetY + 4)) S\(s(30))",
@@ -1131,48 +1285,47 @@ struct GCodeBuilder {
         return g
     }
 
-    // MARK: Khung bao & thời gian
-
-    func bounds(_ layers: [LaserLayer]) -> CGRect? {
-        var r: CGRect?
-        for L in layers where L.enabled {
-            var pts: [CGPoint] = L.polylines.flatMap { $0 }
-            if let R = L.raster { pts += [CGPoint(x: R.rect.minX, y: R.rect.minY), CGPoint(x: R.rect.maxX, y: R.rect.maxY)] }
-            for p in pts.map(m) {
-                let pr = CGRect(origin: p, size: .zero)
-                r = r.map { $0.union(pr) } ?? pr
-            }
+    private func label(_ t: String, x: Double, y: Double) -> [String] {
+        Geometry.digits(t, at: CGPoint(x: x, y: y), height: 2.4).flatMap {
+            ["G0 X\(f($0[0].x)) Y\(f($0[0].y))", "G1 X\(f($0[1].x)) Y\(f($0[1].y)) S\(s(30)) F2000"]
         }
-        return r
     }
 
-    func estimateMinutes(_ layers: [LaserLayer]) -> Double {
-        var t = 0.0
-        for L in layers where L.enabled {
-            switch L.kind {
-            case .line where !L.stitch && L.lineMode != .line:
-                if let T = Self.fillLayer(L) { t += estimateMinutes([T]) }
-                if L.fillOutline {
-                    var o = L; o.lineMode = .line; t += estimateMinutes([o])
-                }
-            case .line where L.stitch:
-                // mỗi lỗ: cắt chu vi lỗ + chạy nhanh tới lỗ kế + thời gian tăng/giảm tốc
-                let holes = L.stitchHoles.count
-                let one = Self.holeShape(at: .zero, dir: CGVector(dx: 1, dy: 0), size: L.stitchSize, shape: L.stitchShape)
-                let cutLen = zip(one, one.dropFirst()).reduce(0.0) { $0 + hypot($1.1.x - $1.0.x, $1.1.y - $1.0.y) }
-                t += Double(holes) * Double(max(1, L.passes)) * (cutLen / max(1, L.speed) + L.stitchSpacing / 6000 + 0.15 / 60)
-            case .line:
-                var len = 0.0
-                for p in L.polylines { for k in 1..<max(1, p.count) { len += hypot(p[k].x - p[k-1].x, p[k].y - p[k-1].y) } }
-                t += len * Double(max(1, L.passes)) / max(1, L.speed)
-            case .image:
-                if let R = L.raster {
-                    let rows = R.rect.height / (25.4 / L.dpi)
-                    let back = L.bidirectional ? 0 : (R.rect.width + 2 * overscanFor(speed: L.speed)) / 6000 * max(1, L.speed)
-                    t += rows * (R.rect.width + 2 * overscanFor(speed: L.speed) + back) * Double(max(1, L.passes)) / max(1, L.speed)
-                }
+    /// Thử khoảng dòng: một hàng ô khắc cùng công suất / tốc độ, khác dpi. Nhãn = dpi.
+    func intervalTest(dpis: [Double], power: Double, speed: Double, cell: Double = 10) -> [String] {
+        var g = ["; LASERAPP – thử khoảng dòng", "G21", "G90", "M5 S0", "M9", "M4 S0"]
+        let run = overscanFor(speed: speed), gap = 3 + 2 * run
+        for (i, dpi) in dpis.enumerated() {
+            let x0 = offsetX + run + Double(i) * (cell + gap), step = 25.4 / max(25, dpi), n = Int((cell / step).rounded(.down))
+            for k in 0...n {
+                let y = offsetY + Double(k) * step, a = k % 2 == 0 ? x0 : x0 + cell, b = k % 2 == 0 ? x0 + cell : x0, d = b > a ? run : -run
+                g += ["G0 X\(f(a - d)) Y\(f(y))", "G1 X\(f(a)) S0 F\(Int(speed))", "G1 X\(f(b)) S\(s(power))", "G1 X\(f(b + d)) S0"]
             }
+            g += label(String(Int(dpi)), x: x0, y: offsetY + cell + 2)
         }
-        return t
+        return g + ["M5 S0", "M9", "G0 X\(f(offsetX)) Y\(f(offsetY))"]
+    }
+
+    /// Đo bề rộng vết cắt: thanh 100 × 15 mm cắt thành 10 miếng. Xếp khít 10 miếng, đo được D mm → vết cắt = (100 − D) / 10.
+    func kerfTest(power: Double, speed: Double, passes: Int, air: Bool) -> [String] {
+        func p(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: x, y: docHeight - y) }
+        var L = LaserLayer(name: "Đo vết cắt", color: "#FF0000", kind: .line, power: power, speed: speed, passes: passes, airAssist: air, op: .cut)
+        L.polylines = (1..<10).map { [p(Double($0) * 10, 0), p(Double($0) * 10, 15)] } + [[p(0, 0), p(100, 0), p(100, 15), p(0, 15), p(0, 0)]]
+        return build([L])
+    }
+
+    // MARK: Khung bao & thời gian
+
+    func bounds(_ layers: [LaserLayer]) -> CGRect? { Geometry.box([outline(layers)]) }
+
+    /// Mọi điểm của các lớp đang bật (toạ độ máy).
+    func outline(_ layers: [LaserLayer]) -> [CGPoint] {
+        layers.filter(\.enabled).flatMap { L -> [CGPoint] in
+            var pts = L.polylines.flatMap { $0 }
+            if let R = L.raster?.rect {
+                pts += [CGPoint(x: R.minX, y: R.minY), CGPoint(x: R.maxX, y: R.minY), CGPoint(x: R.maxX, y: R.maxY), CGPoint(x: R.minX, y: R.maxY)]
+            }
+            return pts.map(m)
+        }
     }
 }
