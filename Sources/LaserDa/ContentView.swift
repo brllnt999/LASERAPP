@@ -12,37 +12,37 @@ struct ContentView: View {
     @LState private var keyMonitor: KeyJogMonitor? = nil
     @LState private var showResume = false
     @LState private var tool: ToolSheet? = nil
+    @StateObject private var go = GoTo()
     @AppStorage("advancedCut") private var advanced = true
     @AppStorage("frameHull") private var frameHull = false
 
     var body: some View {
         HSplitView {
-            MachinePanel()
+            MachinePanel(go: go)
                 .frame(minWidth: 270, idealWidth: 290, maxWidth: 330)
             VStack(spacing: 0) {
                 if let r = grbl.resumeInfo, !grbl.jobRunning {
                     resumeBanner(r)
-                    Divider()
                 }
                 toolbar
                 if grbl.jobRunning { LiveBar() }
-                Divider()
                 infoBar
-                Divider()
-                BedPreview()
-                    .padding(10)
+                BedPreview(go: go)
+                    .clipShape(RoundedRectangle(cornerRadius: Hero.radius, style: .continuous)).card(0)
+                    .padding(.horizontal, 10).padding(.bottom, 10)
                     .dropDestination(for: URL.self) { urls, _ in
                         guard let u = urls.first, !grbl.jobRunning else { return false }
                         project.open(url: u); return true
                     }
-                Divider()
                 ConsoleView()
-                    .frame(height: 170)
+                    .frame(height: 150).clipShape(RoundedRectangle(cornerRadius: Hero.radius, style: .continuous)).card(0)
+                    .padding(.horizontal, 10).padding(.bottom, 12)
             }
             .frame(minWidth: 520)
             LayersPanel()
                 .frame(minWidth: 330, idealWidth: 360, maxWidth: 420)
         }
+        .heroStyle()
         .disabled(project.previewLayerID != nil)   // modal đang mở: khoá phía sau, phím gõ không lọt vào ô bên dưới
         .fileImporter(isPresented: $importing, allowedContentTypes: Self.fileTypes) { result in
             if case .success(let url) = result { project.open(url: url) }
@@ -101,7 +101,7 @@ struct ContentView: View {
                         .onTapGesture { project.previewLayerID = nil }
                     ImagePreviewPanel(layer: binding) { project.previewLayerID = nil }
                         .frame(width: min(geo.size.width - 60, 1180), height: min(geo.size.height - 50, 780))
-                        .background(Color(nsColor: .windowBackgroundColor))
+                        .background(Hero.surface)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.gray.opacity(0.35)))
                         .shadow(radius: 24)
@@ -114,21 +114,22 @@ struct ContentView: View {
 
     private func resumeBanner(_ r: ResumeInfo) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: "clock.arrow.circlepath").foregroundStyle(.orange)
+            Image(systemName: "clock.arrow.circlepath").foregroundStyle(Hero.warningText)
             VStack(alignment: .leading, spacing: 1) {
                 Text("Job chạy dở: \(r.fileName) – \(Int(r.percent)) %").font(.callout.bold()).lineLimit(1)
                 Text("\(r.stopReason ?? "Bị dừng bất ngờ") · \(r.updated.formatted(date: .abbreviated, time: .shortened))")
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .font(.small).foregroundStyle(.secondary).lineLimit(1)
             }
             .layoutPriority(-1)
             Spacer(minLength: 0)
             Button("Chạy tiếp…") { showResume = true }
-                .buttonStyle(.borderedProminent).fixedSize()
+                .buttonStyle(.hero(.primary)).fixedSize()
             Button("Bỏ") { grbl.discardSavedJob() }.fixedSize()
                 .help("Xoá tiến trình đã lưu")
         }
-        .padding(.horizontal, 8).padding(.vertical, 6)
-        .background(Color.orange.opacity(0.12))
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: Hero.radius, style: .continuous).fill(Hero.warningSoft))
+        .padding([.horizontal, .top], 10)
     }
 
     /// Dòng thông tin: kích thước, thời gian, cảnh báo, chế độ đang bật. Tách khỏi thanh nút để nút DỪNG không bao giờ bị che.
@@ -136,14 +137,14 @@ struct ContentView: View {
         HStack(spacing: 8) {
             Text(project.fileName).truncationMode(.middle).layoutPriority(-1)      // co lại trước tiên
             if let b = project.job.bounds {
-                Text(String(format: "%.0f×%.0f mm", b.width, b.height)).monospacedDigit().fixedSize()
+                Text(String(format: "%.0f × %.0f mm", b.width, b.height)).monospacedDigit().fixedSize()
                 if !project.fitsBed(wcoX: grbl.wcoX, wcoY: grbl.wcoY) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Hero.warningText)
                         .help("Thiết kế ra ngoài bàn 410×400 mm")
                 }
             }
             if project.fireRisk {
-                Image(systemName: "flame.fill").foregroundStyle(.red)
+                Image(systemName: "flame.fill").foregroundStyle(Hero.dangerText)
                     .help("Tốc độ cắt < 200 mm/phút ở công suất cao – dễ cháy")
             }
             Text(grbl.jobRunning ? String(format: "%.0f %%", grbl.progress * 100) + (grbl.remaining.map { " · còn \(SimulationSheet.clock($0))" } ?? "")
@@ -152,25 +153,25 @@ struct ContentView: View {
             if grbl.isConnected && (grbl.state == .run || grbl.state == .hold || grbl.ovSpindle != 100) {
                 // công suất máy đang dùng thật (S trong báo cáo trạng thái GRBL)
                 Text(String(format: "S %.0f · F %.0f", grbl.liveS, grbl.liveFeed))
-                    .font(.caption).monospacedDigit().foregroundStyle(grbl.liveS > 0 ? .orange : .secondary).fixedSize()
+                    .font(.small).monospacedDigit().foregroundStyle(grbl.liveS > 0 ? .orange : .secondary).fixedSize()
                     .help("Công suất (S, thang 0–1000) và tốc độ máy đang chạy thật. S 0 khi đang khắc = laser tắt.")
             }
             if grbl.isConnected && grbl.ovSpindle != 100 {
                 Button(String(format: "Công suất máy %d %% – Đặt lại 100 %%", grbl.ovSpindle)) { grbl.resetSpindleOverride() }
-                    .foregroundStyle(.red).fixedSize()
+                    .foregroundStyle(Hero.dangerText).fixedSize()
             }
             if project.array.isOn {
-                Label("Nhân bản \(project.array.cols) × \(project.array.rows)", systemImage: "square.grid.3x2")
+                Chip(text: "Nhân bản \(project.array.cols) × \(project.array.rows)", icon: "square.grid.3x2", tone: .accent)
                 Button("Sửa…") { tool = .array }
                 Button("Bỏ") { project.array = ArraySpec() }
             }
             if project.align != nil {
-                Label("Đang căn theo 2 dấu trên bản in", systemImage: "scope").foregroundStyle(.blue)
+                Chip(text: "Đang căn theo 2 dấu trên bản in", icon: "scope", tone: .accent)
                 Button("Bỏ căn") { project.align = nil }
             }
             Spacer(minLength: 0)
         }
-        .lineLimit(1).controlSize(.small).font(.caption).padding(.horizontal, 10).padding(.vertical, 4)
+        .lineLimit(1).controlSize(.small).font(.small).padding(.horizontal, 14).frame(height: 30).padding(.bottom, 4)
     }
 
     private func runFrame() {
@@ -187,51 +188,58 @@ struct ContentView: View {
     private var toolbar: some View {
         HStack(spacing: 10) {
             Button { importing = true } label: { Image(systemName: "folder") }
-                .help("Mở dự án, SVG, EPS, AI, PDF, DXF, PLT, CDR… hoặc ảnh PNG / JPG (⌘O, hoặc kéo thả file vào bàn)").fixedSize()
+                .help("Mở dự án, SVG, EPS, AI, PDF, DXF, PLT, CDR… hoặc ảnh PNG / JPG (⌘O, hoặc kéo thả file vào bàn)").fixedSize().buttonStyle(.hero(icon: true))
             Button { project.saveProject() } label: { Image(systemName: "square.and.arrow.down") }
-                .help("Lưu dự án kèm mọi thông số (⌘S)").fixedSize().disabled(project.layers.isEmpty)
+                .help("Lưu dự án kèm mọi thông số (⌘S)").fixedSize().buttonStyle(.hero(icon: true)).disabled(project.layers.isEmpty)
             ToolMenu(sheet: $tool, advanced: $advanced)
             if let f = project.importing {
                 ProgressView().controlSize(.small)
-                Text("Đang đọc \(f)…").font(.caption).foregroundStyle(.secondary).lineLimit(1).layoutPriority(-1)
+                Text("Đang đọc \(f)…").font(.small).foregroundStyle(.secondary).lineLimit(1).layoutPriority(-1)
             }
             Spacer(minLength: 0)
-            Divider().frame(height: 20)
-            Menu {
-                Picker("Kiểu khung", selection: $frameHull) { Text("Chữ nhật bao ngoài").tag(false); Text("Ôm sát hình").tag(true) }.pickerStyle(.inline)
-            } label: { Label("Khung", systemImage: "viewfinder") } primaryAction: { runFrame() }
-                .help("Chạy viền bao với laser 1 %. Bấm giữ hoặc bấm mũi tên để đổi kiểu khung")
-                .fixedSize()
-                .disabled(!grbl.isConnected || grbl.jobRunning || project.layers.isEmpty)
+            if !grbl.jobRunning { HStack(spacing: 2) {
+                Button { runFrame() } label: { Label("Khung", systemImage: "viewfinder") }
+                    .help("Chạy viền bao với laser 1 %").fixedSize()
+                Menu {
+                    Picker("Kiểu khung", selection: $frameHull) { Text("Chữ nhật bao ngoài").tag(false); Text("Ôm sát hình").tag(true) }.pickerStyle(.inline)
+                } label: { HeroFace(label: Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold)), icon: true) }
+                    .heroMenu().fixedSize().help("Đổi kiểu khung").accessibilityLabel("Kiểu khung")
+            }
+                .disabled(!grbl.isConnected || project.layers.isEmpty) }
             if grbl.jobRunning {
                 if grbl.jobPaused {
                     Button { grbl.resumeJob() } label: { Label("Tiếp tục", systemImage: "play.fill") }
-                        .buttonStyle(.borderedProminent).tint(.green).fixedSize()
+                        .buttonStyle(.hero(.success)).fixedSize()
                         .help("Tiếp tục chạy (phím Space)")
                 } else {
                     Button { grbl.pauseJob() } label: { Label("Tạm dừng", systemImage: "pause.fill") }
-                        .buttonStyle(.borderedProminent).tint(.orange).fixedSize()
+                        .buttonStyle(.hero(.warning)).fixedSize()
                         .help("Tạm dừng: máy hãm êm, laser tắt, giữ nguyên vị trí (phím Space)")
                 }
             } else {
                 Button { confirmStart = true } label: { Label("Bắt đầu", systemImage: "play.fill") }
-                    .buttonStyle(.borderedProminent).fixedSize()
+                    .buttonStyle(.hero(.primary)).fixedSize()
                     .disabled(!grbl.isConnected || project.layers.isEmpty || !project.fitsBed(wcoX: grbl.wcoX, wcoY: grbl.wcoY))
             }
             Button(role: .destructive) { grbl.stopJob() } label: { Label("DỪNG", systemImage: "stop.fill") }
-                .tint(.red).buttonStyle(.borderedProminent).fixedSize()
+                .buttonStyle(.hero(.danger)).fixedSize()
                 .keyboardShortcut(.escape, modifiers: [])
                 .disabled(!grbl.isConnected)
             Button {
                 exportDoc = GCodeFile(text: project.gcode().joined(separator: "\n"))
                 exporting = true
             } label: { Image(systemName: "square.and.arrow.up") }
-                .help("Xuất file G-code").fixedSize()
+                .help("Xuất file G-code").fixedSize().buttonStyle(.hero(icon: true))
                 .disabled(project.layers.isEmpty)
         }
-        .padding(8)
+        .padding(.horizontal, 10).padding(.top, 12).padding(.bottom, 6)
         .overlay(alignment: .bottom) {
-            if grbl.jobRunning { ProgressView(value: grbl.progress).progressViewStyle(.linear) }
+            if grbl.jobRunning {
+                Capsule().fill(Hero.fill).frame(height: 4)
+                    .overlay(alignment: .leading) { GeometryReader { g in Capsule().fill(Hero.accent).frame(width: g.size.width * min(1, max(0, grbl.progress))) } }
+                    .padding(.horizontal, 12).offset(y: 2)
+                    .accessibilityElement().accessibilityLabel("Tiến độ").accessibilityValue("\(Int(grbl.progress * 100)) %")
+            }
         }
     }
 }
@@ -312,11 +320,11 @@ struct Accordion<Content: View>: View {
     var body: some View {
         Button { isOpen.toggle() } label: {
             HStack(spacing: 6) {
-                Image(systemName: isOpen ? "chevron.down" : "chevron.right")
-                    .font(.caption.bold()).foregroundStyle(.secondary).frame(width: 12)
-                Text(title)
+                Text(title).font(.system(size: 12.5, weight: .medium))
                 Spacer(minLength: 0)
-                if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
+                if let note { Text(note).font(.small).foregroundStyle(.secondary).lineLimit(1) }
+                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(isOpen ? 90 : 0))
             }
             .contentShape(Rectangle())
         }
@@ -326,6 +334,8 @@ struct Accordion<Content: View>: View {
 }
 
 struct MachinePanel: View {
+    @ObservedObject var go: GoTo
+    @AppStorage("showGoTo") private var showGoTo = true
     @EnvironmentObject var grbl: GrblController
     @EnvironmentObject var project: ProjectModel
     @AppStorage("showOriginSteps") private var showSteps = false
@@ -333,23 +343,40 @@ struct MachinePanel: View {
     @AppStorage("showAir") private var showAir = false
 
     var body: some View {
-        Form {
-            Section("Kết nối") { connection }
-            Section("Đặt gốc X0 Y0") {
-                origin
-                Accordion("Hướng dẫn 5 bước", isOpen: $showSteps) { steps }
-                Accordion("Lề và gốc khác", isOpen: $showOptions, note: offsetNote) { options }
-            }
-            Section {
-                Accordion("Khí thổi (Air Assist)", isOpen: $showAir, note: airNote) { air }
-                // lỗi khí thổi luôn hiện, kể cả khi mục đang đóng
-                if project.airEnabled, let err = grbl.airError {
-                    Label(err, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption).foregroundStyle(.orange)
+        ScrollView {
+            VStack(spacing: 10) {
+                section("Kết nối") { connection }
+                section("Đặt gốc X0 Y0") {
+                    origin
+                    Line()
+                    Accordion("Hướng dẫn 5 bước", isOpen: $showSteps) { steps }
+                    Line()
+                    Accordion("Lề và gốc khác", isOpen: $showOptions, note: offsetNote) { options }
                 }
+                VStack(alignment: .leading, spacing: 10) {
+                    Accordion("Đi tới toạ độ", isOpen: $showGoTo) { GoToCard(go: go) }
+                }
+                .card()
+                VStack(alignment: .leading, spacing: 10) {
+                    Accordion("Khí thổi (Air Assist)", isOpen: $showAir, note: airNote) { air }
+                    // lỗi khí thổi luôn hiện, kể cả khi mục đang đóng
+                    if project.airEnabled, let err = grbl.airError {
+                        Label(err, systemImage: "exclamationmark.triangle.fill")
+                            .font(.small).foregroundStyle(Hero.warningText)
+                    }
+                }
+                .card()
             }
+            .padding(12)
         }
-        .formStyle(.grouped)
+    }
+
+    private func section<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title).font(.headline)
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).card()
     }
 
     // MARK: Kết nối
@@ -357,11 +384,11 @@ struct MachinePanel: View {
     @ViewBuilder private var connection: some View {
         if grbl.isConnected {
             HStack(spacing: 8) {
-                Circle().fill(grbl.state == .alarm ? Color.red : .green).frame(width: 8, height: 8)
+                Circle().fill(grbl.state == .alarm ? Hero.danger : Hero.success).frame(width: 8, height: 8)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(grbl.state.rawValue)
                     Text(String(format: "X %.1f   Y %.1f", grbl.posX, grbl.posY))
-                        .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                        .font(.small).monospacedDigit().foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
                 Button("Ngắt") { grbl.disconnect() }.fixedSize()
@@ -369,16 +396,14 @@ struct MachinePanel: View {
             }
             if grbl.state == .alarm {
                 Button { grbl.unlock() } label: { Text("Mở khoá ($X)").frame(maxWidth: .infinity) }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.hero(.primary))
             }
         } else {
             HStack(spacing: 6) {
-                Picker("Cổng", selection: $grbl.selectedPort) {
-                    ForEach(grbl.ports, id: \.self) { Text($0.replacingOccurrences(of: "/dev/cu.", with: "")).tag($0) }
-                }
-                .labelsHidden()
-                Button { grbl.refreshPorts() } label: { Image(systemName: "arrow.clockwise") }.help("Tìm lại cổng USB")
-                Button("Kết nối") { grbl.connect() }.buttonStyle(.borderedProminent).fixedSize()
+                HeroSelect("Cổng", selection: $grbl.selectedPort,
+                           options: grbl.ports.map { ($0, $0.replacingOccurrences(of: "/dev/cu.", with: "")) })
+                Button { grbl.refreshPorts() } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(.hero(icon: true)).help("Tìm lại cổng USB")
+                Button("Kết nối") { grbl.connect() }.buttonStyle(.hero(.primary)).fixedSize()
             }
         }
     }
@@ -389,20 +414,18 @@ struct MachinePanel: View {
         Label(grbl.originIsSet ? String(format: "Gốc ở X %.1f  Y %.1f trên bàn", grbl.wcoX, grbl.wcoY)
                                : "Chưa đặt gốc (= chỗ lúc bật máy)",
               systemImage: grbl.originIsSet ? "scope" : "power")
-            .font(.caption).foregroundStyle(grbl.originIsSet ? .blue : .secondary)
+            .font(.small).foregroundStyle(grbl.originIsSet ? .blue : .secondary)
         VStack(spacing: 8) {
-            Picker("Bước", selection: $grbl.jogStep) {
-                ForEach([0.1, 1, 10, 50], id: \.self) { Text(String(format: "%g", $0)).tag($0) }
-            }
-            .pickerStyle(.segmented).labelsHidden()
+            HeroTabs("Bước", selection: $grbl.jogStep, options: [0.1, 1, 10, 50].map { ($0, String(format: "%g", $0)) })
             .help("Bước di chuyển (mm)")
-            .overlay(alignment: .trailing) { Text("mm").font(.caption).foregroundStyle(.secondary).offset(x: 26) }
+            .overlay(alignment: .trailing) { Text("mm").font(.small).foregroundStyle(.secondary).offset(x: 26) }
             .padding(.trailing, 26)
             HStack(spacing: 8) {
                 Grid(horizontalSpacing: 4, verticalSpacing: 4) {
                     GridRow { Color.clear.frame(width: 1, height: 1); jogButton("arrow.up", 0, 1); Color.clear.frame(width: 1, height: 1) }
                     GridRow { jogButton("arrow.left", -1, 0)
-                        Button { grbl.goToOrigin() } label: { Image(systemName: "house").frame(width: 28, height: 22) }
+                        Button { grbl.goToOrigin() } label: { Image(systemName: "house").frame(width: 34) }
+                            .buttonStyle(.hero(icon: true))
                             .help("Về gốc X0 Y0").disabled(!grbl.canJog)
                         jogButton("arrow.right", 1, 0) }
                     GridRow { Color.clear.frame(width: 1, height: 1); jogButton("arrow.down", 0, -1); Color.clear.frame(width: 1, height: 1) }
@@ -412,24 +435,22 @@ struct MachinePanel: View {
                     Button { grbl.setPointer(!grbl.pointerOn) } label: {
                         Text(grbl.pointerOn ? "Tắt laser" : "Laser nhẹ").lineLimit(1).fixedSize().frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(grbl.pointerOn ? .red : nil)
+                    .buttonStyle(.hero(grbl.pointerOn ? .danger : .neutral))
                     .help("Phím tắt: L. Bật chấm laser công suất thấp để xem vị trí đầu laser trên bàn. Tự tắt sau 60 giây. Đeo kính bảo hộ.")
                     .disabled(grbl.pointerOn ? !grbl.isConnected : !grbl.canJog)
-                    Picker("", selection: $grbl.pointerPower) {
-                        ForEach([0.5, 1, 2, 3], id: \.self) { Text(String(format: "%g %%", $0)).tag($0) }
-                    }
-                    .labelsHidden().disabled(grbl.pointerOn).help("Công suất laser nhẹ")
+                    HeroSelect("Công suất laser nhẹ", selection: $grbl.pointerPower,
+                               options: [0.5, 1, 2, 3].map { ($0, String(format: "%g %%", $0)) })
+                    .disabled(grbl.pointerOn).help("Công suất laser nhẹ")
                 }
             }
             if grbl.pointerOn {
                 Text("⚠︎ Laser đang bật – đeo kính, không nhìn thẳng vào chấm sáng. Esc hoặc DỪNG để tắt ngay.")
-                    .font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                    .font(.small).foregroundStyle(Hero.dangerText).fixedSize(horizontal: false, vertical: true)
             }
             Button { grbl.setOriginHere() } label: {
                 Label("Đặt gốc tại đây (X0 Y0)", systemImage: "scope").frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.hero(.primary))
             .disabled(!grbl.canJog)
         }
     }
@@ -453,7 +474,7 @@ struct MachinePanel: View {
             Spacer()
             TextField("X", value: $project.offsetX, format: .number).labelsHidden().frame(width: 48)
             TextField("Y", value: $project.offsetY, format: .number).labelsHidden().frame(width: 48)
-            Text("mm").font(.caption)
+            Text("mm").font(.small)
         }
         .help("X / Y. 0 / 0 = thiết kế bắt đầu đúng tại gốc. Đặt vài mm nếu muốn chừa mép.")
         AnchorGrid()
@@ -477,35 +498,33 @@ struct MachinePanel: View {
     @ViewBuilder private var air: some View {
         Toggle("Máy có khí thổi tự động", isOn: $project.airEnabled)
         if project.airEnabled {
-            Picker("Lệnh bật", selection: $project.airCommand) {
-                Text("M8").tag("M8"); Text("M7").tag("M7")
-            }
-            .pickerStyle(.segmented)
+            HStack { Text("Lệnh bật"); HeroTabs("Lệnh bật", selection: $project.airCommand, options: [("M8", "M8"), ("M7", "M7")]) }
             HStack {
                 Button("Bật khí") { grbl.setAir(true, command: project.airCommand) }
                 Button("Tắt khí") { grbl.setAir(false, command: project.airCommand) }
             }
             .disabled(!grbl.isConnected)
             Text("Máy báo \"Đang thổi\" mà bơm không chạy: kiểm tra dây cắm bơm vào cổng Air trên bo, hoặc đổi M7/M8.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.small).foregroundStyle(.secondary)
         } else {
             Text("Bo mạch S10 gốc không có cổng khí thổi – bật/tắt bơm bằng công tắc của bơm.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.small).foregroundStyle(.secondary)
         }
     }
 
     private func jogButton(_ icon: String, _ dx: Double, _ dy: Double) -> some View {
         Button { grbl.jogStepDir(dx, dy) } label: {
-            Image(systemName: icon).frame(width: 28, height: 22)
+            Image(systemName: icon).frame(width: 34)
         }
+        .buttonStyle(.hero(icon: true))
         .disabled(!grbl.canJog)
     }
 
     private func stepRow(_ n: Int, _ text: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text("\(n)").font(.caption.bold()).foregroundStyle(.white)
-                .frame(width: 18, height: 18).background(Circle().fill(Color.accentColor))
-            Text(text).font(.caption).fixedSize(horizontal: false, vertical: true)
+            Text("\(n)").font(.small.bold()).foregroundStyle(.white)
+                .frame(width: 18, height: 18).background(Circle().fill(Hero.accent))
+            Text(text).font(.small).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -513,6 +532,8 @@ struct MachinePanel: View {
 // MARK: - Xem trước bàn máy
 
 struct BedPreview: View {
+    @ObservedObject var go: GoTo
+    @AppStorage("spots") private var spots = "[]"
     @EnvironmentObject var grbl: GrblController
     @EnvironmentObject var project: ProjectModel
     // Phóng to / thu nhỏ bàn làm việc
@@ -601,6 +622,18 @@ struct BedPreview: View {
                     func pt(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: ox + x * k, y: oy + (H - y) * k) }
                     let wx = grbl.wcoX, wy = grbl.wcoY
                     func wpt(_ x: Double, _ y: Double) -> CGPoint { pt(x + wx, y + wy) }
+                    // điểm đã lưu và điểm đang nhập
+                    for s in Spot.load(spots) {
+                        let b = s.onBed(wx, wy), p = pt(b.x, b.y)
+                        ctx.fill(Path(ellipseIn: CGRect(x: p.x - 3, y: p.y - 3, width: 6, height: 6)), with: .color(Hero.accent))
+                        ctx.draw(Text(s.name).font(.caption2).foregroundColor(Color(red: 0.12, green: 0.39, blue: 0.68)), at: CGPoint(x: p.x + 6, y: p.y - 7), anchor: .leading)
+                    }
+                    if let s = go.spot {
+                        let b = s.onBed(wx, wy), p = pt(b.x, b.y)
+                        var t = Path(ellipseIn: CGRect(x: p.x - 6, y: p.y - 6, width: 12, height: 12))
+                        for (dx, dy) in [(1.0, 0.0), (-1, 0), (0, 1), (0, -1)] { t.move(to: CGPoint(x: p.x + dx * 3, y: p.y + dy * 3)); t.addLine(to: CGPoint(x: p.x + dx * 11, y: p.y + dy * 11)) }
+                        ctx.stroke(t, with: .color(Hero.accent), lineWidth: 1.5)
+                    }
                     // đầu laser
                     let head = wpt(grbl.posX, grbl.posY)
                     ctx.stroke(Path(ellipseIn: CGRect(x: head.x - 5, y: head.y - 5, width: 10, height: 10)), with: .color(.orange), lineWidth: 2)
@@ -664,39 +697,50 @@ struct BedPreview: View {
                     .onEnded { _ in pinchStart = nil })
                 .onTapGesture(count: 2) { fitDesign(size) }
 
+                // chọn điểm cho "Đi tới toạ độ": chỉ điền số, không tự di chuyển đầu laser
+                if go.picking {
+                    ClickCatcher { q in
+                        let raw = CGPoint(x: (q.x - ox) / k, y: H - (q.y - oy) / k)
+                        var p = raw, d = 8 / k
+                        for s in snapPoints() { let e = hypot(s.x - raw.x, s.y - raw.y); if e < d { d = e; p = s } }
+                        p = CGPoint(x: min(W, max(0, p.x)), y: min(H, max(0, p.y)))
+                        go.fill(Spot(x: p.x, y: p.y).converted(fromOrigin: go.fromOrigin, grbl.wcoX, grbl.wcoY))
+                        go.picking = false
+                    }
+                }
+
                 // thanh phóng to / thu nhỏ
                 HStack(spacing: 6) {
-                    Toggle(isOn: Binding(get: { measureMode }, set: { measureMode = $0; if !$0 { measure = nil } })) {
-                        Label("Đo", systemImage: "ruler")
-                    }
-                    .toggleStyle(.button)
+                    Button { measureMode.toggle(); if !measureMode { measure = nil } } label: { Label("Đo", systemImage: "ruler") }
+                    .buttonStyle(.hero(measureMode ? .primary : .ghost)).accessibilityAddTraits(measureMode ? .isSelected : [])
                     .help("Đo khoảng cách: kéo chuột trên bàn (hoặc giữ ⌥ rồi kéo bất cứ lúc nào). Tự bắt dính vào điểm của thiết kế; giữ ⇧ để đo thẳng ngang / dọc / 45°")
                     if measure != nil {
                         Button { measure = nil } label: { Image(systemName: "xmark.circle.fill") }
-                            .buttonStyle(.borderless).help("Xoá số đo")
+                            .buttonStyle(.hero(.ghost, icon: true)).help("Xoá số đo")
                     }
-                    Divider().frame(height: 16)
-                    Button { setZoom(zoom / 1.5) } label: { Image(systemName: "minus.magnifyingglass") }
+                    Line(vertical: true)
+                    Button { setZoom(zoom / 1.5) } label: { Image(systemName: "minus.magnifyingglass") }.buttonStyle(.hero(.ghost, icon: true))
                         .help("Thu nhỏ (⌘ −)").keyboardShortcut("-", modifiers: .command)
-                    Text("\(Int((zoom * 100).rounded())) %").monospacedDigit().frame(minWidth: 52)
-                    Button { setZoom(zoom * 1.5) } label: { Image(systemName: "plus.magnifyingglass") }
+                    Text("\(Int((zoom * 100).rounded())) %").font(.small).monospacedDigit().frame(minWidth: 42)
+                    Button { setZoom(zoom * 1.5) } label: { Image(systemName: "plus.magnifyingglass") }.buttonStyle(.hero(.ghost, icon: true))
                         .help("Phóng to (⌘ +)").keyboardShortcut("=", modifiers: .command)
-                    Divider().frame(height: 16)
-                    Button("Vừa bàn") { zoom = 1; center = nil }
+                    Line(vertical: true)
+                    Button("Vừa bàn") { zoom = 1; center = nil }.buttonStyle(.hero(.ghost))
                         .help("Xem cả bàn làm việc (⌘ 0)").keyboardShortcut("0", modifiers: .command)
-                    Button("Vừa thiết kế") { fitDesign(size) }
+                    Button("Vừa thiết kế") { fitDesign(size) }.buttonStyle(.hero(.ghost))
                         .help("Phóng tới vùng thiết kế (⌘ 9) · hoặc nhấp đúp lên bàn")
                         .keyboardShortcut("9", modifiers: .command)
                         .disabled(designBounds == nil)
                 }
                 .controlSize(.small)
-                .padding(6)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-                .padding(10)
+                .padding(4)
+                .background(Capsule().fill(Hero.surface).shadow(color: .black.opacity(0.12), radius: 6, y: 2)).overlay(Capsule().strokeBorder(Hero.line))
+                .padding(10).padding(.top, 20)                       // dưới thước; góc trên-phải ít che hình vì gốc nằm dưới-trái
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             }
             .clipped()
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Hero.surface)
     }
 }
 
@@ -939,7 +983,7 @@ struct MaterialPanel: View {
                 Text("Vật liệu").font(.headline)
                 Spacer()
                 Button { showGuide.toggle() } label: { Image(systemName: "questionmark.circle") }
-                    .buttonStyle(.borderless).help("Quy ước màu và kiểu gia công")
+                    .buttonStyle(.hero(.ghost, icon: true)).controlSize(.small).help("Quy ước màu và kiểu gia công")
                     .popover(isPresented: $showGuide) { guide }
                 Menu {
                     Button("Áp lại số chuẩn cho mọi lớp") { if let p = project.currentPreset { project.apply(p) } }
@@ -951,28 +995,24 @@ struct MaterialPanel: View {
                             if let id = project.selectedPresetID { project.deletePreset(id) }
                         }
                     }
-                } label: { Image(systemName: "ellipsis.circle") }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                } label: { HeroFace(label: Image(systemName: "ellipsis"), kind: .ghost, icon: true) }
+                    .heroMenu().controlSize(.small).fixedSize()
                     .help("Lưu, xoá, khôi phục vật liệu")
             }
-            Picker("Nhóm", selection: Binding(
+            HeroTabs("Nhóm", selection: Binding(
                 get: { group },
-                set: { g in if g != group, let p = project.materials(in: g).first { project.selectMaterial(p.id) } })) {
-                ForEach(MaterialGroup.allCases) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented).labelsHidden()
-            Picker("Loại", selection: Binding(
+                set: { g in if g != group, let p = project.materials(in: g).first { project.selectMaterial(p.id) } }),
+                options: MaterialGroup.allCases.map { ($0, $0.rawValue) })
+            HeroSelect("Loại", selection: Binding(
                 get: { project.selectedPresetID },
-                set: { id in if let id { project.selectMaterial(id) } })) {
-                ForEach(project.materials(in: group)) { Text($0.name).tag(Optional($0.id)) }
-            }
-            .labelsHidden()
+                set: { id in if let id { project.selectMaterial(id) } }),
+                options: project.materials(in: group).map { (Optional($0.id), $0.name) })
             Button { showTest = true } label: { Label("Thử vật liệu này…", systemImage: "square.grid.3x3") }
                 .controlSize(.small)
                 .disabled(grbl.jobRunning)
                 .help("Chạy lưới ô thử quanh thông số chuẩn để tìm số đẹp nhất")
         }
-        .padding(10)
+        .card().padding([.horizontal, .top], 12)
         .sheet(isPresented: $showTest) { TestGridSheet().environmentObject(grbl).environmentObject(project) }
     }
 
@@ -992,7 +1032,7 @@ struct MaterialPanel: View {
             }
             Text("Thứ tự chạy: ảnh, mảng, nét, hằn, lỗ khâu, cắt đứt sau cùng.").foregroundStyle(.secondary)
         }
-        .font(.callout).padding(14)
+        .font(.callout).padding(16).foregroundStyle(Hero.text, Hero.muted)
     }
 
     private func savePreset() {
@@ -1020,7 +1060,7 @@ struct LayersPanel: View {
             Text("mm")
             Spacer(minLength: 0)
         }
-        .font(.caption).padding(.horizontal, 10).padding(.bottom, 8)
+        .font(.small).padding(.horizontal, 16).padding(.bottom, 8)
         .help("Ngang × cao của các lớp đang bật. Sửa một số, cả hình phóng / thu theo tỉ lệ (⌘Z để hoàn tác)")
     }
     private var sortedIDs: [UUID] { project.layers.sorted { $0.order < $1.order }.map(\.id) }
@@ -1028,22 +1068,31 @@ struct LayersPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             MaterialPanel()
-            Divider()
             HStack(spacing: 6) {
                 Text("Lớp gia công").font(.headline)
                     .help("Chạy từ trên xuống. Nút ⋯ hoặc chuột phải vào lớp để nhân đôi, xoá, đổi thứ tự.")
                 Spacer()
                 Button { project.undo() } label: { Image(systemName: "arrow.uturn.backward") }
-                    .help("Hoàn tác (⌘Z)").disabled(!project.canUndo)
+                    .help("Hoàn tác (⌘Z)").disabled(!project.canUndo).buttonStyle(.hero(.ghost, icon: true))
                 Button { project.redo() } label: { Image(systemName: "arrow.uturn.forward") }
-                    .help("Làm lại (⇧⌘Z)").disabled(!project.canRedo)
+                    .help("Làm lại (⇧⌘Z)").disabled(!project.canRedo).buttonStyle(.hero(.ghost, icon: true))
                 Button { project.clearAll() } label: { Image(systemName: "xmark.bin") }
-                    .help("Đóng file / xoá hết các lớp (có thể hoàn tác)")
+                    .help("Đóng file / xoá hết các lớp (có thể hoàn tác)").buttonStyle(.hero(.ghost, icon: true))
                     .disabled(project.layers.isEmpty)
             }
-            .padding(10)
+            .padding(.leading, 16).padding(.trailing, 12).padding(.top, 10).padding(.bottom, 4)
             if let b = ProjectModel.content(project.layers.filter(\.enabled)), b.width > 0.01, b.height > 0.01 { sizeRow(b) }
-            List {
+            ScrollView {
+                LazyVStack(spacing: 8) {
+                if project.layers.isEmpty {
+                    VStack(spacing: 8) {
+                        Image(systemName: "square.3.layers.3d").font(.system(size: 26)).foregroundStyle(.secondary)
+                        Text("Chưa có lớp nào").font(.headline)
+                        Text("Mở file (⌘O), kéo thả file vào bàn, hoặc thêm chữ và hình từ nút Công cụ.")
+                            .font(.small).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity).padding(.vertical, 12).card()
+                }
                 ForEach(sortedIDs, id: \.self) { id in
                     if let L = project.layers.first(where: { $0.id == id }) {
                         // binding theo id (không theo chỉ số) để xoá / đổi thứ tự lớp không bị lỗi
@@ -1052,6 +1101,8 @@ struct LayersPanel: View {
                             set: { nv in if let i = project.layers.firstIndex(where: { $0.id == id }) { project.layers[i] = nv } }))
                     }
                 }
+                }
+                .padding(.horizontal, 12).padding(.bottom, 12)
             }
         }
     }
@@ -1076,7 +1127,7 @@ struct StitchSwatch: View {
             ctx.stroke(h, with: .color(.black), lineWidth: 1)
         }
         .frame(height: layer.stitchPattern.twoRows ? min(90, max(48, layer.stitchRowGap * 8 + 24)) : 30)
-        .background(Color(red: 0.96, green: 0.9, blue: 0.8)).clipShape(RoundedRectangle(cornerRadius: 5))
+        .background(Color(red: 0.96, green: 0.9, blue: 0.8)).clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         .help("Xem trước: chỉ nhìn từ mặt trước")
     }
 }
@@ -1096,7 +1147,7 @@ struct LayerRow: View {
     private func adjustRow(_ title: String, _ v: Binding<Double>, _ r: ClosedRange<Double>, _ step: Double, help: String) -> some View {
         HStack {
             Text(title).frame(width: 74, alignment: .leading)
-            Slider(value: v, in: r, step: step)
+            HeroSlider(value: v, in: r, step: step)
             NumberField(value: v, range: r, step: step, width: 48)
         }
         .help(help)
@@ -1108,13 +1159,13 @@ struct LayerRow: View {
     @ViewBuilder private var lineControls: some View {
         if layer.stitch || layer.lineMode == .line {
             Toggle("Công suất cố định (M3)", isOn: $layer.constantPower)
-                .font(.caption)
+                .font(.small)
                 .help("Bật: laser giữ đúng công suất đặt cả khi máy chạy chậm ở góc, đoạn ngắn, lỗ nhỏ – nét đều, lỗ thủng chắc. Tắt (M4): công suất giảm theo tốc độ thực tế, góc đỡ cháy hơn nhưng ở công suất thấp laser có thể không phát tia.")
         }
         if layer.op == .engrave {
             Toggle("Nét dày (quét dải rộng dọc mỗi nét)", isOn: Binding(
                 get: { layer.lineMode == .thick }, set: { layer.lineMode = $0 ? .thick : .line }))
-                .font(.caption)
+                .font(.small)
         }
         if !layer.stitch && layer.lineMode != .line {
             VStack(alignment: .leading, spacing: 4) {
@@ -1134,10 +1185,10 @@ struct LayerRow: View {
                 Toggle("Khắc 2 chiều (nhanh hơn)", isOn: $layer.bidirectional)
                 Toggle("Chạy thêm đường viền sau khi phủ (mép sắc)", isOn: $layer.fillOutline)
                 if layer.lineMode == .fill && !layer.polylines.contains(where: { $0.count > 2 && hypot($0[0].x - $0[$0.count - 1].x, $0[0].y - $0[$0.count - 1].y) < 0.05 }) {
-                    Text("Lớp này không có hình khép kín – chọn kiểu Khắc nét rồi bật \"Nét dày\".").foregroundStyle(.orange)
+                    Text("Lớp này không có hình khép kín – chọn kiểu Khắc nét rồi bật \"Nét dày\".").foregroundStyle(Hero.warningText)
                 }
             }
-            .font(.caption)
+            .font(.small)
         }
     }
 
@@ -1148,18 +1199,12 @@ struct LayerRow: View {
                 StitchSwatch(layer: layer)
                 HStack {
                     Text("Đường khâu").frame(width: 72, alignment: .leading)
-                    Picker("", selection: $layer.stitchPattern) {
-                        ForEach(StitchPattern.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .labelsHidden()
+                    HeroSelect("Đường khâu", selection: $layer.stitchPattern, options: StitchPattern.allCases.map { ($0, $0.rawValue) }).controlSize(.small)
                 }
                 .help(layer.stitchPattern.hint)
                 HStack {
                     Text("Hình lỗ").frame(width: 72, alignment: .leading)
-                    Picker("", selection: $layer.stitchShape) {
-                        ForEach(StitchShape.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .labelsHidden()
+                    HeroSelect("Hình lỗ", selection: $layer.stitchShape, options: StitchShape.allCases.map { ($0, $0.rawValue) }).controlSize(.small)
                 }
                 .help(layer.stitchShape.hint)
                 HStack {
@@ -1167,13 +1212,13 @@ struct LayerRow: View {
                     NumberField(value: $layer.stitchSpacing, range: 1.5...12, step: 0.01, width: 44)
                     Text("/")
                     NumberField(value: $layer.stitchSize, range: 0.3...6, step: 0.1, width: 38)
-                    Text("mm")
-                    Menu("Chuẩn") {
+                    Text("mm").fixedSize()
+                    Menu {
                         ForEach([2.7, 3.0, 3.38, 3.85, 4.0, 5.0], id: \.self) { v in
                             Button(String(format: "Bước %g mm", v)) { layer.stitchSpacing = v }
                         }
-                    }
-                    .menuStyle(.borderlessButton).fixedSize()
+                    } label: { HeroFace(label: Text("Chuẩn")) }
+                    .heroMenu().controlSize(.small).fixedSize()
                     .help("Bước của các bộ đục lỗ da thường gặp")
                 }
                 .help("Bước = khoảng cách giữa 2 lỗ. Cỡ = đường kính lỗ tròn, hoặc chiều dài vạch / thoi / khe")
@@ -1194,10 +1239,10 @@ struct LayerRow: View {
                     .foregroundStyle(.secondary)
                 if let w = layer.stitchMinWeb, w < 0.8 {
                     Label(String(format: "Da giữa hai lỗ chỉ còn %.1f mm, dễ rách. Tăng bước hoặc khoảng cách hàng.", w), systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                        .foregroundStyle(Hero.warningText).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .font(.caption)
+            .font(.small)
         }
     }
 
@@ -1214,26 +1259,25 @@ struct LayerRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Toggle("", isOn: $layer.enabled).labelsHidden()
+                Toggle("", isOn: $layer.enabled).labelsHidden().toggleStyle(HeroSwitch()).accessibilityLabel("Bật lớp \(layer.name)")
                 if layer.kind == .image {
                     Image(systemName: "photo")
                 } else {
-                    RoundedRectangle(cornerRadius: 3).fill(Color(hex: layer.color)).frame(width: 16, height: 16)
+                    Circle().fill(Color(hex: layer.color)).overlay(Circle().strokeBorder(Hero.muted.opacity(0.5))).frame(width: 14, height: 14)
                 }
                 TextField("Tên", text: $layer.name).textFieldStyle(.plain).font(.body.bold())
                 Spacer()
-                Menu { editMenu } label: { Image(systemName: "ellipsis.circle") }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                Menu { editMenu } label: { HeroFace(label: Image(systemName: "ellipsis"), kind: .ghost, icon: true) }
+                    .heroMenu().controlSize(.small).fixedSize()
                     .help("Sửa lớp")
             }
             if layer.kind == .line {
-                Picker("Kiểu", selection: Binding(get: { layer.op }, set: { project.setOp(layer.id, $0) })) {
-                    ForEach(LaserOp.lineOps) { Text($0.rawValue).tag($0) }
-                }
+                HeroSelect("Kiểu", selection: Binding(get: { layer.op }, set: { project.setOp(layer.id, $0) }),
+                           options: LaserOp.lineOps.map { ($0, $0.rawValue) })
                 .help(layer.op.hint)
             }
             if layer.op == .guide {
-                Text(layer.op.hint).font(.caption).foregroundStyle(.secondary)
+                Text(layer.op.hint).font(.small).foregroundStyle(.secondary)
             } else {
                 summary
                 stitchHoleControls
@@ -1243,15 +1287,11 @@ struct LayerRow: View {
                     }
                     .controlSize(.small)
                 }
-                Button { showDetail.toggle() } label: {
-                    Label("Tinh chỉnh", systemImage: showDetail ? "chevron.down" : "chevron.right").font(.callout)
-                }
-                .buttonStyle(.borderless)
-                if showDetail { details }
+                Accordion("Tinh chỉnh", isOpen: $showDetail) { details }
             }
         }
-        .padding(.vertical, 4)
-        .opacity(layer.enabled ? 1 : 0.55)
+        .card(12)
+        .opacity(layer.enabled ? 1 : 0.6)
         .contextMenu { editMenu }
     }
 
@@ -1259,22 +1299,22 @@ struct LayerRow: View {
     @ViewBuilder private var summary: some View {
         let name = project.currentPreset?.name ?? ""
         if layer.power == 0 {
-            Text("Vật liệu này không \(layer.op.rawValue.lowercased()) được bằng laser 10 W.").font(.caption).foregroundStyle(.orange)
+            Text("Vật liệu này không \(layer.op.rawValue.lowercased()) được bằng laser 10 W.").font(.small).foregroundStyle(Hero.warningText)
         } else {
             HStack(spacing: 6) {
                 Text(String(format: "%g %% · %g mm/phút · %d lần", layer.power, layer.speed, layer.passes))
                     .monospacedDigit().lineLimit(1)
                 Spacer(minLength: 0)
                 if !project.isStandard(layer) {
-                    Text("Đã chỉnh").foregroundStyle(.orange).help("Khác số chuẩn của \(name)")
+                    Chip(text: "Đã chỉnh", tone: .warning).help("Khác số chuẩn của \(name)")
                 } else if project.currentPreset?.isTested(layer.op) == true {
-                    Label("Đã thử", systemImage: "checkmark.seal.fill").foregroundStyle(.green).help("Số đã thử đạt trên máy")
+                    Chip(text: "Đã thử", icon: "checkmark", tone: .success).help("Số đã thử đạt trên máy")
                 } else {
-                    Text("Chưa thử").foregroundStyle(.secondary).help("Số khởi điểm: chạy thử trên miếng vụn trước")
+                    Chip(text: "Chưa thử").help("Số khởi điểm: chạy thử trên miếng vụn trước")
                 }
             }
-            .font(.caption)
-            if !showDetail, let n = cutNote { Text("Nâng cao: " + n).font(.caption).foregroundStyle(.blue).lineLimit(1) }
+            .font(.small)
+            if !showDetail, let n = cutNote { Text("Nâng cao: " + n).font(.small).foregroundStyle(Hero.accentText).lineLimit(1) }
         }
     }
 
@@ -1299,7 +1339,7 @@ struct LayerRow: View {
 
     @ViewBuilder private var details: some View {
             if gray {
-                Text("Công suất (%) theo độ đậm của ảnh").font(.caption)
+                Text("Công suất (%) theo độ đậm của ảnh").font(.small)
                 HStack(spacing: 4) {
                     ForEach(0..<5, id: \.self) { i in
                         VStack(spacing: 1) {
@@ -1320,34 +1360,38 @@ struct LayerRow: View {
             } else {
                 HStack {
                     Text("Công suất").frame(width: 70, alignment: .leading)
-                    Slider(value: $layer.power, in: 0...100, step: 1)
+                    HeroSlider(value: $layer.power, in: 0...100, step: 1)
                     NumberField(value: $layer.power, range: 0...100, step: 0.5, width: 48)
-                    Text("%").font(.caption)
+                    Text("%").font(.small)
                 }
             }
             HStack {
                 Text("Tốc độ").frame(width: 70, alignment: .leading)
                 TextField("", value: $layer.speed, format: .number).frame(width: 70)
-                Text("mm/phút").font(.caption)
-                Spacer()
-                Stepper("Lần: \(layer.passes)", value: $layer.passes, in: 1...10)
+                Text("mm/phút").font(.small).fixedSize()
+                Spacer(minLength: 0)
             }
+            HStack {
+                HeroStepper("Số lần: \(layer.passes)", value: $layer.passes, in: 1...10)
+                Spacer(minLength: 0)
+                HeroStepper("Thứ tự: \(layer.order)", value: $layer.order, in: 0...99)
+                    .help("Lớp có số nhỏ chạy trước")
+            }
+            .font(.small)
             Toggle(project.airEnabled ? "Thổi khí khi chạy lớp này" : "Thổi khí (đang tắt – bật \"Máy có khí thổi tự động\" ở cột trái)",
-                   isOn: $layer.airAssist).font(.caption).disabled(!project.airEnabled)
+                   isOn: $layer.airAssist).font(.small).disabled(!project.airEnabled)
             if layer.kind == .line { lineControls }
             if advanced { Accordion("Nâng cao", isOpen: $showCut, note: cutNote) { CutOptionsView(layer: $layer) } }
             if layer.kind == .image {
                 HStack {
-                    Picker("Dither", selection: $layer.dither) {
-                        ForEach(DitherMode.allCases) { Text($0.rawValue).tag($0) }
-                    }
+                    HeroSelect("Dither", selection: $layer.dither, options: DitherMode.allCases.map { ($0, $0.rawValue) })
                     TextField("dpi", value: $layer.dpi, format: .number).frame(width: 55)
-                    Text("dpi").font(.caption)
+                    Text("dpi").font(.small)
                 }
                 Text(String(format: "Khoảng dòng %.3f mm · chạy đà %.1f mm mỗi đầu (tự tính theo tốc độ)",
                             layer.lineInterval, project.builder.overscanFor(speed: layer.speed)))
                     .font(.caption2).foregroundStyle(.secondary)
-                DisclosureGroup("Chỉnh ảnh (sáng, tương phản, gamma)", isExpanded: $showAdjust) {
+                Accordion("Chỉnh ảnh (sáng, tương phản, gamma)", isOpen: $showAdjust) {
                     adjustRow("Độ sáng", $layer.brightness, -100...100, 1, help: "Dương = sáng hơn (đốt ít hơn)")
                     adjustRow("Tương phản", $layer.contrast, -100...100, 1, help: "Dương = tách tông rõ hơn")
                     adjustRow("Gamma", $layer.gamma, 0.3...3, 0.05, help: "> 1 làm tông giữa đậm hơn, < 1 nhạt hơn")
@@ -1357,28 +1401,24 @@ struct LayerRow: View {
                         Button("Mặc định") { layer.resetToneAdjust() }.controlSize(.small)
                     }
                 }
-                .font(.caption)
-                DisclosureGroup("Quét", isExpanded: $showScan) {
+                .font(.small)
+                Accordion("Quét", isOpen: $showScan) {
                     Toggle("Khắc 2 chiều (nhanh hơn)", isOn: $layer.bidirectional)
                         .help("Tắt = chỉ đốt khi đi một chiều: chậm gần gấp đôi nhưng nét hơn nếu máy bị lệch khi đổi chiều")
                     if layer.bidirectional {
                         HStack {
                             Text("Bù lệch 2 chiều").frame(width: 100, alignment: .leading)
                             NumberField(value: $layer.scanOffset, range: -1...1, step: 0.01, width: 56)
-                            Text("mm").font(.caption)
+                            Text("mm").font(.small)
                         }
                         .help("Nếu cạnh dọc bị răng cưa / bóng mờ: khắc thử rồi chỉnh vài phần trăm mm cho 2 chiều khớp nhau")
                     }
                 }
-                .font(.caption)
+                .font(.small)
                 Text(gray
                      ? "Thang xám: chạy dải thử, xem ô nào khớp tông Nhạt/Giữa/Đậm của ảnh rồi nhập công suất ô đó. Da: thử 127–170 dpi, 5–35 %."
                      : "Dither: mọi chấm cùng công suất, đậm nhạt nhờ chấm dày/thưa. Da: thử 127–170 dpi, 25–35 %. Công suất cao làm chấm loang thành mảng đều màu.")
                     .font(.caption2).foregroundStyle(.secondary)
-            }
-            HStack {
-                Text("Thứ tự").font(.caption)
-                Stepper("\(layer.order)", value: $layer.order, in: 0...99).font(.caption)
             }
             HStack {
                 Button("Thử đạt – lưu làm chuẩn") { project.saveLayerAsStandard(layer) }
@@ -1437,7 +1477,7 @@ struct ResumeSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Chạy tiếp job dở").font(.title3.bold())
+            Text("Chạy tiếp job dở").font(.system(size: 17, weight: .semibold))
             if let r = grbl.resumeInfo {
                 Text(String(format: "%@ · máy đã nhận %d/%d dòng (%.0f %%)", r.fileName, r.done, r.total, r.percent))
                     .font(.callout)
@@ -1448,18 +1488,18 @@ struct ResumeSheet: View {
                         .foregroundStyle(.secondary).monospacedDigit()
                 }
                 Text("App đã lùi 30 dòng (phần có thể còn trong bộ đệm máy, chưa kịp chạy khi dừng). Đầu laser tắt chạy tới đúng điểm đó rồi đốt tiếp với công suất và tốc độ cũ. Vài đoạn ngắn có thể bị đốt lại; muốn tránh thì tăng số dòng một chút.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.small).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if lines.indices.contains(Int(start)) {
                     Text("Dòng bắt đầu: \(lines[Int(start)])").font(.system(.caption, design: .monospaced))
                 }
-                Divider()
+                Line()
                 Toggle("Đặt lại gốc X0 Y0 như lúc chạy job cũ", isOn: $restoreOrigin)
                 Text(String(format: "Gốc cũ: X %.1f  Y %.1f so với chỗ đầu laser lúc bật máy. Nếu máy đã tắt/bật lại: phải bật máy khi đầu laser ở đúng chỗ như lần trước (góc trước-trái), và không xê dịch vật liệu.", r.wcoX, r.wcoY))
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.small).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if !grbl.isConnected {
-                    Label("Chưa kết nối máy", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    Label("Chưa kết nối máy", systemImage: "exclamationmark.triangle").foregroundStyle(Hero.warningText)
                 } else if grbl.state == .alarm {
-                    Label("Máy đang báo lỗi – bấm Mở khoá ($X) trước", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    Label("Máy đang báo lỗi – bấm Mở khoá ($X) trước", systemImage: "exclamationmark.triangle").foregroundStyle(Hero.warningText)
                 }
             }
             HStack {
@@ -1469,12 +1509,12 @@ struct ResumeSheet: View {
                     grbl.continueSavedJob(from: Int(start), restoreOrigin: restoreOrigin)
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.hero(.primary))
                 .disabled(!grbl.canJog || lines.isEmpty)
             }
         }
-        .padding(16)
-        .frame(width: 460)
+        .padding(20)
+        .frame(width: 460).heroStyle()
         .onAppear {
             lines = JobRecovery.loadLines() ?? []
             if let r = grbl.resumeInfo { start = Double(JobRecovery.suggestedStart(lines, done: r.done)) }
@@ -1518,14 +1558,11 @@ struct ImagePreviewPanel: View {
                 Text("Xem & chỉnh ảnh sẽ khắc").font(.headline)
                 Text("– \(layer.name)").foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
-                Picker("", selection: $showOriginal) {
-                    Text("Sẽ khắc").tag(false); Text("Ảnh gốc").tag(true)
-                }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 180)
+                HeroTabs("Ảnh", selection: $showOriginal, options: [(false, "Sẽ khắc"), (true, "Ảnh gốc")]).frame(width: 180)
                 Button("Đóng", action: close).keyboardShortcut(.cancelAction)
             }
             .padding(12)
-            Divider()
+            Line()
             HStack(spacing: 0) {
                 ZStack {
                     Color.white
@@ -1540,26 +1577,25 @@ struct ImagePreviewPanel: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .border(Color.gray.opacity(0.3))
                 .padding(12)
-                Divider()
+                Rectangle().fill(Hero.line).frame(width: 1)
                 ScrollView { controls.padding(14) }
                     .frame(width: 330)
             }
         }
+        .heroStyle()
         .onAppear { recompute() }
         .onChange(of: key) { _ in recompute() }
     }
 
     private var controls: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Picker("Dither", selection: $layer.dither) {
-                ForEach(DitherMode.allCases) { Text($0.rawValue).tag($0) }
-            }
+            HeroSelect("Dither", selection: $layer.dither, options: DitherMode.allCases.map { ($0, $0.rawValue) })
             HStack {
                 Text("Độ phân giải").frame(width: 80, alignment: .leading)
                 NumberField(value: $layer.dpi, range: 50...500, step: 1, width: 52)
-                Text("dpi").font(.caption)
+                Text("dpi").font(.small)
             }
-            Divider()
+            Line()
             Text("Tông ảnh").font(.subheadline.bold())
             HStack {
                 Button {
@@ -1578,7 +1614,7 @@ struct ImagePreviewPanel: View {
                 Spacer()
                 Text("Điểm trắng")
                 NumberField(value: $layer.whitePoint, range: 1...100, step: 0.5, width: 44)
-                Text("%").font(.caption)
+                Text("%").font(.small)
             }
             .help("Tông ảnh gốc từ điểm đen tới điểm trắng được giãn ra hết bảng công suất. 0 và 100 = không giãn")
             row("Ngưỡng trắng", $layer.whiteClip, 50...100, 0.5, unit: "%")
@@ -1597,7 +1633,7 @@ struct ImagePreviewPanel: View {
                 Button("Đặt lại tông") { layer.resetToneAdjust() }
                     .controlSize(.small)
             }
-            Divider()
+            Line()
             if gray {
                 Text("Công suất (%) theo độ đậm").font(.subheadline.bold())
                 row("Tương phản", $layer.powerContrast, -100...100, 1, unit: "%")
@@ -1613,7 +1649,7 @@ struct ImagePreviewPanel: View {
                 }
                 if layer.powerContrast != 0 {
                     Text("Đốt thật: " + layer.effectiveCurve.map { String(format: "%g", ($0 * 10).rounded() / 10) }.joined(separator: " · ") + " %")
-                        .font(.caption).foregroundStyle(.orange)
+                        .font(.small).foregroundStyle(Hero.warningText)
                 }
                 HStack {
                     Button("Nối thẳng") {
@@ -1627,14 +1663,14 @@ struct ImagePreviewPanel: View {
                 Text("Công suất").font(.subheadline.bold())
                 row("Công suất", $layer.power, 0...100, 0.5, unit: "%")
             }
-            Divider()
+            Line()
             Text("Biểu đồ công suất").font(.subheadline.bold())
             if let st = stats { PowerHistogramView(stats: st) } else { ProgressView().controlSize(.small) }
             Text(gray
                  ? "Đậm nhạt trong ảnh = công suất thật theo bảng 5 mức. Tăng tương phản để tách tông rõ hơn; gamma > 1 làm tông giữa đậm hơn."
                  : "Mỗi điểm đen = một chấm đốt cùng công suất. Tăng độ sáng nếu ảnh quá dày chấm (dễ cháy loang).")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Divider()
+                .font(.small).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Line()
             Button {
                 project.saveImageSettingsToCurrentPreset(from: layer)
             } label: {
@@ -1650,9 +1686,9 @@ struct ImagePreviewPanel: View {
     private func row(_ title: String, _ v: Binding<Double>, _ r: ClosedRange<Double>, _ step: Double, unit: String) -> some View {
         HStack {
             Text(title).lineLimit(1).fixedSize().frame(width: 88, alignment: .leading)
-            Slider(value: v, in: r, step: step)
+            HeroSlider(value: v, in: r, step: step)
             NumberField(value: v, range: r, step: step, width: 52)
-            Text(unit).font(.caption).frame(width: 14, alignment: .leading)
+            Text(unit).font(.small).frame(width: 14, alignment: .leading)
         }
     }
 
@@ -1764,7 +1800,7 @@ struct PowerHistogramView: View {
                                 stats.burnedFraction * 100, stats.top))
                 }
             }
-            .font(.caption).fixedSize(horizontal: false, vertical: true)
+            .font(.small).fixedSize(horizontal: false, vertical: true)
             if stats.gray {
                 Text("Cột dồn về một phía → tăng tương phản / Tự cân tông để dùng hết dải công suất. Vạch cam = 5 mức của bảng.")
                     .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -1789,7 +1825,7 @@ struct ConsoleView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(6)
+                    .padding(10)
                 }
                 .onChange(of: grbl.log.count) { _ in
                     proxy.scrollTo(min(grbl.log.count, 200) - 1, anchor: .bottom)
@@ -1801,9 +1837,9 @@ struct ConsoleView: View {
                 Button("Gửi", action: sendCmd).disabled(!grbl.isConnected)
                 MacroMenu()
             }
-            .padding([.horizontal, .bottom], 6)
+            .controlSize(.small).padding([.horizontal, .bottom], 10)
         }
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(Hero.surface)
     }
 
     private func sendCmd() {
@@ -1859,25 +1895,23 @@ struct TestGridSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Thử vật liệu: \(project.currentPreset?.name ?? "–")").font(.title3.bold())
+            Text("Thử vật liệu: \(project.currentPreset?.name ?? "–")").font(.system(size: 17, weight: .semibold))
                 .onAppear { prefill() }
                 .onChange(of: kind) { _ in prefill() }
-            Picker("Bài thử", selection: $kind) {
-                ForEach(Kind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented)
+            HeroTabs("Bài thử", selection: $kind, options: Kind.allCases.map { ($0, $0.rawValue) })
             switch kind {
             case .engrave, .cut: powerGrid
             case .interval:
                 HStack {
                     Text("Từ"); NumberField(value: $dMin, range: 50...500, width: 50)
                     Text("tới"); NumberField(value: $dMax, range: 50...500, width: 50); Text("dpi")
-                    Stepper("\(cols) ô", value: $cols, in: 2...10)
+                    HeroStepper("\(cols) ô", value: $cols, in: 2...10)
                 }
                 Text("Các ô khắc cùng công suất và tốc độ chuẩn Khắc mảng của vật liệu, chỉ khác khoảng dòng. Số trên ô là dpi. Chọn ô phủ kín mà không bị cháy đậm, rồi nhập dpi đó vào lớp.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.small).foregroundStyle(.secondary)
             case .kerf:
                 Text("Cắt một thanh 100 × 15 mm thành 10 miếng bằng số chuẩn Cắt đứt. Xếp khít 10 miếng thành hàng, đo cả hàng bằng thước kẹp rồi nhập số đo.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.small).foregroundStyle(.secondary)
                 HStack {
                     Text("Đo được"); NumberField(value: $measured, range: 90...100, step: 0.01, width: 56); Text("mm")
                     Text(String(format: "→ vết cắt %.2f mm", (100 - measured) / 10)).bold()
@@ -1902,33 +1936,33 @@ struct TestGridSheet: View {
                                                      speeds: steps(sMin, sMax, rows), cell: cell,
                                                      passes: passes, air: air)
                     grbl.startJob(g, name: "Bảng thử vật liệu"); dismiss()
-                }.buttonStyle(.borderedProminent)
+                }.buttonStyle(.hero(.primary))
                     .disabled(!grbl.canJog || (kind == .kerf && project.currentPreset?.standard(.cut).power == 0))
             }
         }
         .padding(20)
-        .frame(width: 560)
+        .frame(width: 560).heroStyle()
     }
 
     @ViewBuilder private var powerGrid: some View {
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
                 GridRow { Text("Công suất (%)"); TextField("", value: $pMin, format: .number).frame(width: 60)
                           Text("→"); TextField("", value: $pMax, format: .number).frame(width: 60)
-                          Stepper("\(cols) cột", value: $cols, in: 2...10) }
+                          HeroStepper("\(cols) cột", value: $cols, in: 2...10) }
                 GridRow { Text("Tốc độ (mm/phút)"); TextField("", value: $sMin, format: .number).frame(width: 60)
                           Text("→"); TextField("", value: $sMax, format: .number).frame(width: 60)
-                          Stepper("\(rows) hàng", value: $rows, in: 2...10) }
+                          HeroStepper("\(rows) hàng", value: $rows, in: 2...10) }
                 GridRow { Text("Cỡ ô (mm)"); TextField("", value: $cell, format: .number).frame(width: 60)
-                          Text(""); Stepper("Lần: \(passes)", value: $passes, in: 1...10); Toggle("Thổi khí", isOn: $air) }
+                          Text(""); HeroStepper("Lần: \(passes)", value: $passes, in: 1...10); Toggle("Thổi khí", isOn: $air) }
             }
             let w = Double(cols) * (cell + 3) - 3, h = Double(rows) * (cell + 3) - 3
             Text(String(format: "Kích thước lưới: %.0f × %.0f mm, bắt đầu tại X %.0f Y %.0f (ô Vị trí thiết kế).", w, h, project.offsetX, project.offsetY))
-                .font(.caption)
+                .font(.small)
             Text("Đọc kết quả: cột trái → phải = công suất tăng; hàng dưới → trên = tốc độ tăng. Số khắc cạnh lưới là công suất (trên) và tốc độ (phải). Nhập ô đẹp nhất vào Tinh chỉnh của lớp rồi bấm Thử đạt – lưu làm chuẩn.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.small).foregroundStyle(.secondary)
             if mode == .cut && sMin < 200 {
                 Label("Tốc độ cắt dưới 200 mm/phút dễ làm gỗ/giấy bắt lửa – không rời máy.", systemImage: "flame.fill")
-                    .foregroundStyle(.red).font(.caption)
+                    .foregroundStyle(Hero.dangerText).font(.small)
             }
     }
 }

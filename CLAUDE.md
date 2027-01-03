@@ -7,6 +7,7 @@ Mô tả tính năng cho người dùng: `README.md`. Lý do từng thay đổi:
 - Trả lời người dùng, viết giao diện, chú thích mã và commit bằng **tiếng Việt**.
 - Tên cũ là LaserDa. **Giữ nguyên** target `LaserDa`, bundle id `vn.hung.laserda` và thư mục `~/Library/Application Support/LaserDa` để không mất preset và cài đặt.
 - Dùng `@LState` thay `@State` (bản Command Line Tools có thể thiếu plugin macro SwiftUI).
+- Giao diện dùng thành phần trong `Theme.swift`, không dùng kiểu hệ thống: `.hero(.primary/.neutral/.ghost/.danger…)`, `HeroSelect`, `HeroTabs`, `HeroStepper`, `HeroSlider`, `Chip`, `Line`, `.card()`. Mỗi thẻ chỉ một nút `.primary`. Hộp thoại mới phải có `.heroStyle()`. Nhãn của `Menu` bọc trong `HeroFace` rồi gọi `.heroMenu()` vì menu macOS không nhận kiểu nút tự vẽ.
 - Target macOS 13: không dùng `onKeyPress` và API mới hơn.
 - Thông số lớp đi theo quy chuẩn vật liệu + `LaserOp` (`MaterialPreset.standard`), không gán theo màu. Màu chỉ dùng để đoán kiểu lúc mở file (`LaserOp.forColor`). Đổi số trong `builtIn` thì sửa bảng ở README mục 5.
 - Thêm trường vào `LaserLayer` thì sửa luôn `same()` trong `ProjectModel.swift`, nếu không Hoàn tác bỏ sót thay đổi. Trường mới của `MaterialPreset` phải là optional để đọc được `presets.json` cũ.
@@ -40,6 +41,8 @@ Nếu Xcode đòi giấy phép: đặt `DEVELOPER_DIR=/Library/Developer/Command
 | `AdvancedViews.swift` | Giao diện công cụ nâng cao (`so-sanh.sh` bỏ qua file này) |
 | `SVGParser.swift`, `SerialPort.swift` | Đọc SVG, cổng USB |
 | `ContentView.swift` | Toàn bộ giao diện chính |
+| `Points.swift` | `Spot`: điểm theo góc bàn hoặc theo gốc (thẻ giao diện `GoToCard` ở `AdvancedViews.swift`); di chuyển bằng `$J=G90` (có `G53` khi tính từ góc bàn) |
+| `Theme.swift` | Màu và thành phần chung theo phong cách HeroUI v3 (`so-sanh.sh` bỏ qua file này) |
 | `MainWindow.swift` | Nút X chỉ ẩn cửa sổ, bấm Dock hiện lại |
 
 ## Điều phải giữ đúng khi sửa G-code

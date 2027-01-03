@@ -206,13 +206,21 @@ Luôn bật khí thổi khi cắt gỗ, để sẵn bình chữa cháy và khôn
 | `GCodeSim.swift` | Mô phỏng G-code, thời gian |
 | `ProjectTools.swift`, `ProjectFile.swift` | Nhân bản, xoay lật, căn 2 dấu; file `.laserapp` |
 | `AdvancedViews.swift` | Giao diện các công cụ nâng cao |
+| `Points.swift` | Đi tới toạ độ tuyệt đối, điểm đã lưu |
+| `Theme.swift` | Bộ giao diện chung: màu, nút, thẻ, ô nhập, dải chọn (phong cách [HeroUI](https://heroui.com)) |
 | `ContentView.swift` | Giao diện: bảng máy, xem trước bàn 410×400, danh sách lớp, console |
 
 Mở sẵn một file khi chạy app: `open LASERAPP.app --args /đường/dẫn/file.svg`
 
 **Thước mm trên bàn cắt**: cạnh trên (X) và cạnh trái (Y) theo toạ độ máy, vạch tự dày/thưa theo mức phóng (tới 0.5 mm). Dải xanh = vùng thiết kế, vạch xanh = gốc X0 Y0, tam giác cam = đầu laser.
 
-**Đo khoảng cách**: bấm nút **Đo** dưới khung bàn rồi kéo chuột (hoặc giữ ⌥ rồi kéo bất cứ lúc nào). Hai đầu tự bắt dính vào điểm của thiết kế (đỉnh nét, góc ảnh, tâm lỗ may, gốc X0 Y0); giữ ⇧ để đo thẳng ngang / dọc / 45°. Hiện khoảng cách, ΔX, ΔY, góc.
+**Đi tới toạ độ** (thẻ ở cột trái): nhập X / Y rồi bấm *Đi tới*, đầu laser chạy thẳng tới điểm đó.
+- **Từ góc bàn**: số đúng như trên thước, không đổi khi đặt gốc lại. **Từ gốc X0 Y0**: tính từ gốc đang đặt, được dùng số âm.
+- Lấy số nhanh: nút chuột để bấm chọn trên bàn (tự bắt dính góc, đỉnh nét, tâm lỗ), hoặc *Chọn nhanh* (giữa bàn, góc bàn, góc thiết kế, chỗ đầu laser đang đứng). Hai cách này chỉ điền số, không tự chạy.
+- *Lưu điểm này…* để đặt tên điểm hay dùng; nút ↗ bên cạnh tên là đi tới luôn. Chuột phải để đổi tên, ghi lại, xoá.
+- App không cho đi ra ngoài bàn 410 × 400 mm. Toạ độ bàn chỉ đúng khi bật máy lúc đầu laser ở góc trước-trái (S10 không có công tắc hành trình).
+
+**Đo khoảng cách**: bấm nút **Đo** ở góc trên bên phải bàn rồi kéo chuột (hoặc giữ ⌥ rồi kéo bất cứ lúc nào). Hai đầu tự bắt dính vào điểm của thiết kế (đỉnh nét, góc ảnh, tâm lỗ may, gốc X0 Y0); giữ ⇧ để đo thẳng ngang / dọc / 45°. Hiện khoảng cách, ΔX, ΔY, góc.
 
 **Đục lỗ khâu**: chọn Kiểu *Đục lỗ khâu* (hoặc vẽ nét màu tím `#FF00FF`) → laser cắt từng lỗ cách đều dọc nét. Có ô xem trước mũi chỉ ngay trong lớp.
 

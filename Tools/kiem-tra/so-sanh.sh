@@ -11,7 +11,7 @@ mkdir -p "$T"/{cu,moi,g-cu,g-moi}
 git -C "$ROOT" archive "$REF" Sources/LaserDa | tar -x -C "$T/cu"
 cp -R "$ROOT/Sources" "$T/moi/"
 build() {
-  rm -f "$T/$1/Sources/LaserDa/"{LaserDaApp,ContentView,MainWindow,AdvancedViews}.swift
+  rm -f "$T/$1/Sources/LaserDa/"{LaserDaApp,ContentView,MainWindow,AdvancedViews,Theme}.swift
   swiftc -O -parse-as-library -o "$T/kt-$1" "$T/$1/Sources/LaserDa/"*.swift "$HERE/MoPhong.swift" "$HERE/KiemTra.swift" 2>&1 | grep "error:" || true
 }
 build cu & build moi & wait

@@ -25,12 +25,12 @@ struct ToolFrame<Content: View, Buttons: View>: View {
     @ViewBuilder let buttons: Buttons
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(title).font(.title3.bold())
-            Text(hint).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(title).font(.system(size: 17, weight: .semibold))
+            Text(hint).font(.small).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             content
             HStack { Spacer(); buttons }
         }
-        .padding(20).frame(width: width)
+        .padding(20).frame(width: width).heroStyle()
     }
 }
 
@@ -93,8 +93,8 @@ struct ToolMenu: View {
                 Button("In rồi cắt: căn 2 dấu…") { sheet = .align }.disabled(empty)
             }
             Divider()
-            Toggle("Hiện tuỳ chọn cắt nâng cao", isOn: $advanced)
-        } label: { Image(systemName: "wrench.and.screwdriver") }
+            Toggle("Hiện tuỳ chọn cắt nâng cao", isOn: $advanced).toggleStyle(.automatic)
+        } label: { HeroFace(label: Image(systemName: "wrench.and.screwdriver"), icon: true) }.heroMenu()
             .fixedSize().help("Công cụ: chữ, hình, nhân bản, xoay lật, mô phỏng, in rồi cắt")
     }
 }
@@ -108,12 +108,12 @@ struct ArraySheet: View {
     @AppStorage("sheetH") private var h = 200.0
     var body: some View {
         ToolFrame(title: "Nhân bản thành lưới", hint: "Bản gốc vẫn là một: sửa thông số hay hình là mọi bản đổi theo. Chữ có {n} tự tăng số ở từng bản.") {
-            Stepper("Số cột: \(project.array.cols)", value: $project.array.cols, in: 1...100)
-            Stepper("Số hàng: \(project.array.rows)", value: $project.array.rows, in: 1...100)
+            HeroStepper("Số cột: \(project.array.cols)", value: $project.array.cols, in: 1...100)
+            HeroStepper("Số hàng: \(project.array.rows)", value: $project.array.rows, in: 1...100)
             NumRow(title: "Cách ngang", value: $project.array.gapX, range: -50...200)
             NumRow(title: "Cách dọc", value: $project.array.gapY, range: -50...200)
             Toggle("Hàng xen kẽ lệch nửa bước", isOn: $project.array.stagger)
-            Divider()
+            Line()
             HStack {
                 Text("Tấm vật liệu")
                 NumberField(value: $w, range: 10...410, width: 50); Text("×"); NumberField(value: $h, range: 10...400, width: 50); Text("mm")
@@ -124,7 +124,7 @@ struct ArraySheet: View {
             }
         } buttons: {
             Button("Bỏ nhân bản") { project.array = ArraySpec(); dismiss() }
-            Button("Xong") { dismiss() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            Button("Xong") { dismiss() }.buttonStyle(.hero(.primary)).keyboardShortcut(.defaultAction)
         }
     }
 }
@@ -136,7 +136,7 @@ struct OpPicker: View {
     var body: some View {
         HStack {
             Text("Kiểu gia công").frame(width: 130, alignment: .leading)
-            Picker("", selection: $op) { ForEach(LaserOp.lineOps) { Text($0.rawValue).tag($0) } }.labelsHidden()
+            HeroSelect("Kiểu", selection: $op, options: LaserOp.lineOps.map { ($0, $0.rawValue) })
         }
     }
 }
@@ -164,19 +164,17 @@ struct TextSheet: View {
             TextEditor(text: $s.text).font(.body).frame(height: 60)
                 .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.gray.opacity(0.4)))
             HStack {
-                Picker("Phông", selection: $family) { ForEach(Self.families, id: \.self) { Text($0).tag($0) } }
+                Text("Phông"); HeroSelect("Phông", selection: $family, options: Self.families.map { ($0, $0) })
                     .onChange(of: family) { f in
                         let all = faces(f)
                         if !all.contains(where: { $0.1 == s.font }), let x = all.first(where: { $0.0.contains("Bold") }) ?? all.first { s.font = x.1 }
                     }
-                Picker("", selection: $s.font) { ForEach(faces(family), id: \.1) { Text($0.0).tag($0.1) } }.labelsHidden().frame(width: 120)
+                HeroSelect("Kiểu chữ", selection: $s.font, options: faces(family).map { ($0.1, $0.0) }).frame(width: 120)
             }
             NumRow(title: "Cao chữ hoa", value: $s.height, range: 1...200)
             HStack {
                 Text("Canh hàng").frame(width: 130, alignment: .leading)
-                Picker("", selection: $s.align) {
-                    Image(systemName: "text.alignleft").tag(0); Image(systemName: "text.aligncenter").tag(1); Image(systemName: "text.alignright").tag(2)
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 120)
+                HeroTabs("Canh hàng", selection: $s.align, options: [(0, "Trái"), (1, "Giữa"), (2, "Phải")]).frame(width: 180)
             }
             if s.isSerial {
                 NumRow(title: "Bắt đầu từ số", value: Binding(get: { Double(s.start) }, set: { s.start = Int($0) }), range: 0...999_999, step: 1, unit: "")
@@ -189,7 +187,7 @@ struct TextSheet: View {
                 if let id = layerID { project.updateText(id, s) } else { project.addText(s, op: op) }
                 dismiss()
             }
-            .buttonStyle(.borderedProminent).disabled(s.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .buttonStyle(.hero(.primary)).disabled(s.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .onAppear {
             if let t = project.layers.first(where: { $0.id == layerID })?.text { s = t }
@@ -201,7 +199,7 @@ struct TextSheet: View {
         let p = Geometry.text(s.resolved(0), font: s.font, capHeight: s.height, align: s.align), b = Geometry.box(p) ?? .zero
         return VStack(alignment: .leading, spacing: 4) {
             PolyPreview(polys: p, filled: true).frame(height: 90)
-            Text(String(format: "%.1f × %.1f mm", b.width, b.height)).font(.caption).foregroundStyle(.secondary)
+            Text(String(format: "%.1f × %.1f mm", b.width, b.height)).font(.small).foregroundStyle(.secondary)
         }
     }
 }
@@ -237,7 +235,7 @@ struct ShapeSheet: View {
     @LState private var inset = 4.0
     var body: some View {
         ToolFrame(title: "Thêm hình", hint: "Hình được đặt giữa thiết kế. Dời bằng ô Vị trí trong phần Nâng cao của lớp.") {
-            Picker("", selection: $round) { Text("Chữ nhật").tag(false); Text("Tròn / bầu dục").tag(true) }.pickerStyle(.segmented).labelsHidden()
+            HeroTabs("Hình", selection: $round, options: [(false, "Chữ nhật"), (true, "Tròn / bầu dục")])
             NumRow(title: "Ngang", value: $w, range: 1...410)
             NumRow(title: "Cao", value: $h, range: 1...400)
             if !round { NumRow(title: "Bo góc", value: $r, range: 0...200) }
@@ -261,7 +259,7 @@ struct ShapeSheet: View {
                     else { project.add(line, name: String(format: "Đường khâu cách mép %g mm", inset), op: .stitch) }
                 }
                 dismiss()
-            }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            }.buttonStyle(.hero(.primary)).keyboardShortcut(.defaultAction)
         }
     }
 }
@@ -275,11 +273,11 @@ struct ParallelSheet: View {
     var body: some View {
         ToolFrame(title: "Đường song song mép", hint: "Lấy viền ngoài của các lớp Cắt đứt đang bật. Dùng cho đường khâu cách mép, đường hằn trang trí, hoặc viền chừa mép.") {
             NumRow(title: "Cách mép", value: $d, range: 0.1...100)
-            Picker("", selection: $inside) { Text("Vào trong").tag(true); Text("Ra ngoài").tag(false) }.pickerStyle(.segmented).labelsHidden()
+            HeroTabs("Phía", selection: $inside, options: [(true, "Vào trong"), (false, "Ra ngoài")])
             OpPicker(op: $op)
         } buttons: {
             Button("Huỷ") { dismiss() }
-            Button("Tạo") { project.addParallel(d, inside: inside, op: op); dismiss() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            Button("Tạo") { project.addParallel(d, inside: inside, op: op); dismiss() }.buttonStyle(.hero(.primary)).keyboardShortcut(.defaultAction)
         }
     }
 }
@@ -305,19 +303,19 @@ struct TraceSheet: View {
     var body: some View {
         ToolFrame(title: "Dò nét ảnh thành đường cắt", hint: "Lấy viền các vùng tối hơn ngưỡng. Hợp với logo, hình bóng, bản vẽ nét đậm; ảnh chụp nhiều tông thì nên khắc ảnh.", width: 520) {
             PolyPreview(polys: polys).frame(height: 240)
-            HStack { Text("Ngưỡng tối").frame(width: 130, alignment: .leading); Slider(value: $level, in: 2...98); Text("\(Int(level)) %").monospacedDigit().frame(width: 44) }
+            HStack { Text("Ngưỡng tối").frame(width: 130, alignment: .leading); HeroSlider(value: $level, in: 2...98); Text("\(Int(level)) %").monospacedDigit().frame(width: 44) }
             NumRow(title: "Bỏ đốm nhỏ hơn", value: $minArea, range: 0...100, unit: "mm²")
             NumRow(title: "Làm mượt", value: $smooth, range: 0.01...1, step: 0.01)
             OpPicker(op: $op)
             Toggle("Giữ lại lớp ảnh", isOn: $keep)
-            Text("\(polys.count) đường kín").font(.caption).foregroundStyle(.secondary)
+            Text("\(polys.count) đường kín").font(.small).foregroundStyle(.secondary)
         } buttons: {
             Button("Huỷ") { dismiss() }
             Button("Tạo lớp nét") {
                 project.add(polys, name: "Dò nét", op: op)
                 if !keep { project.deleteLayer(layerID) }
                 dismiss()
-            }.buttonStyle(.borderedProminent).disabled(polys.isEmpty)
+            }.buttonStyle(.hero(.primary)).disabled(polys.isEmpty)
         }
         .onAppear { run() }
         .onChange(of: level) { _ in run() }.onChange(of: minArea) { _ in run() }.onChange(of: smooth) { _ in run() }
@@ -341,7 +339,7 @@ struct AlignSheet: View {
                         VStack(alignment: .leading) {
                             Text(i == 0 ? "Dấu 1 (bên trái)" : "Dấu 2 (bên phải)").bold()
                             Text(found[i].map { String(format: "Đã lấy: X %.2f  Y %.2f", $0.x, $0.y) } ?? String(format: "Trong file: X %.1f  Y %.1f", m[i].x, m[i].y))
-                                .font(.caption).monospacedDigit().foregroundStyle(found[i] == nil ? Color.secondary : .green)
+                                .font(.small).monospacedDigit().foregroundStyle(found[i] == nil ? Color.secondary : .green)
                         }
                         Spacer()
                         Button("Lấy vị trí đầu laser") { found[i] = CGPoint(x: grbl.posX, y: grbl.posY) }.disabled(!grbl.canJog)
@@ -353,11 +351,11 @@ struct AlignSheet: View {
                     if let a = ProjectModel.alignment(m, [p, q], scale: scale) {
                         Text(String(format: "Bản in lệch %.2f° · khoảng cách 2 dấu sai %.2f %%", a.angle, a.stretch))
                             .foregroundStyle(abs(a.stretch) > 1 ? .orange : .primary)
-                        if abs(a.stretch) > 1 && !scale { Text("Sai hơn 1 %: kiểm tra lại đã lấy đúng dấu, hoặc bản in bị co giãn.").font(.caption).foregroundStyle(.orange) }
-                    } else { Text("Hai điểm quá gần nhau.").foregroundStyle(.orange) }
+                        if abs(a.stretch) > 1 && !scale { Text("Sai hơn 1 %: kiểm tra lại đã lấy đúng dấu, hoặc bản in bị co giãn.").font(.small).foregroundStyle(Hero.warningText) }
+                    } else { Text("Hai điểm quá gần nhau.").foregroundStyle(Hero.warningText) }
                 }
             } else {
-                Label("Chưa thấy đúng 2 dấu xanh lá trong thiết kế.", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Label("Chưa thấy đúng 2 dấu xanh lá trong thiết kế.", systemImage: "exclamationmark.triangle.fill").foregroundStyle(Hero.warningText)
             }
         } buttons: {
             if project.align != nil { Button("Bỏ căn") { project.align = nil; dismiss() } }
@@ -366,7 +364,7 @@ struct AlignSheet: View {
                 if let m = project.marksOnBed, let p = found[0], let q = found[1] { project.align = ProjectModel.alignment(m, [p, q], scale: scale)?.t }
                 if grbl.pointerOn { grbl.setPointer(false) }
                 dismiss()
-            }.buttonStyle(.borderedProminent).disabled(found.contains { $0 == nil } || project.marksOnBed == nil)
+            }.buttonStyle(.hero(.primary)).disabled(found.contains { $0 == nil } || project.marksOnBed == nil)
         }
         .onDisappear { if grbl.pointerOn { grbl.setPointer(false) } }
     }
@@ -374,12 +372,11 @@ struct AlignSheet: View {
     private var jog: some View {
         HStack(spacing: 6) {
             ForEach([("arrow.left", -1.0, 0.0), ("arrow.right", 1, 0), ("arrow.up", 0, 1), ("arrow.down", 0, -1)], id: \.0) { icon, x, y in
-                Button { grbl.jogStepDir(x, y) } label: { Image(systemName: icon).frame(width: 20) }
+                Button { grbl.jogStepDir(x, y) } label: { Image(systemName: icon) }.buttonStyle(.hero(icon: true))
             }
-            Picker("", selection: $grbl.jogStep) { ForEach([0.1, 1, 10, 50], id: \.self) { Text(String(format: "%g", $0)).tag($0) } }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 150)
+            HeroTabs("Bước", selection: $grbl.jogStep, options: [0.1, 1, 10, 50].map { ($0, String(format: "%g", $0)) }).frame(width: 150)
             Text("mm")
-            Button(grbl.pointerOn ? "Tắt laser" : "Laser nhẹ") { grbl.setPointer(!grbl.pointerOn) }.tint(grbl.pointerOn ? .red : nil)
+            Button(grbl.pointerOn ? "Tắt laser" : "Laser nhẹ") { grbl.setPointer(!grbl.pointerOn) }.buttonStyle(.hero(grbl.pointerOn ? .danger : .neutral))
         }
         .disabled(!grbl.canJog && !grbl.pointerOn)
     }
@@ -447,7 +444,7 @@ struct SimulationSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack { Text("Mô phỏng đường chạy").font(.title3.bold()); Spacer(); Button("Đóng") { dismiss() }.keyboardShortcut(.cancelAction) }
+            HStack { Text("Mô phỏng đường chạy").font(.system(size: 17, weight: .semibold)); Spacer(); Button("Đóng") { dismiss() }.keyboardShortcut(.cancelAction) }
             if let r {
                 let n = r.sim.index(at: t)
                 GeometryReader { g in
@@ -460,23 +457,23 @@ struct SimulationSheet: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                Slider(value: $t, in: 0...max(0.1, r.sim.total))
+                HeroSlider(value: $t, in: 0...max(0.1, r.sim.total))
                 HStack {
                     Button { if t >= r.sim.total { t = 0 }; last = Date(); playing.toggle() } label: { Image(systemName: playing ? "pause.fill" : "play.fill").frame(width: 20) }
                         .keyboardShortcut(.space, modifiers: [])
-                    Picker("", selection: $speed) { ForEach([1.0, 5, 20, 100], id: \.self) { Text("×\(Int($0))").tag($0) } }.pickerStyle(.segmented).labelsHidden().frame(width: 180)
+                    HeroTabs("Tốc độ xem", selection: $speed, options: [1.0, 5, 20, 100].map { ($0, "×\(Int($0))") }).frame(width: 180)
                     Text("\(Self.clock(t)) / \(Self.clock(r.sim.total))").monospacedDigit()
                     Spacer()
                     Toggle("Hiện đường chạy không", isOn: $travel)
                 }
                 Text(String(format: "Đốt %@ (%.1f m) · chạy không %@ (%.1f m). Thời gian là ước tính theo gia tốc máy.",
                             Self.clock(r.sim.burnTime), r.sim.burnLength / 1000, Self.clock(r.sim.travelTime), r.sim.travelLength / 1000))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.small).foregroundStyle(.secondary)
             } else {
                 ProgressView("Đang dựng đường chạy…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .padding(18).frame(width: 860, height: 640)
+        .padding(20).frame(width: 860, height: 640).heroStyle()
         .task {
             let j = project.job
             let sim = await Task.detached(priority: .userInitiated) { GCodeSim(j.builder.build(j.layers), rapid: j.builder.rapid, accel: j.builder.accel) }.value
@@ -495,14 +492,25 @@ struct SimulationSheet: View {
 struct LiveBar: View {
     @EnvironmentObject var grbl: GrblController
     private func group(_ title: String, _ what: GrblController.Live, _ v: Int) -> some View {
-        HStack(spacing: 3) {
-            Text(title)
-            Button("−10") { grbl.adjustLive(what, -10) }
-            Button("−1") { grbl.adjustLive(what, -1) }
-            Button("\(v) %") { grbl.adjustLive(what, 0) }.monospacedDigit().foregroundStyle(v == 100 ? Color.primary : .orange).help("Bấm để về 100 %")
-            Button("+1") { grbl.adjustLive(what, 1) }
-            Button("+10") { grbl.adjustLive(what, 10) }
+        HStack(spacing: 0) {
+            Text(title).foregroundStyle(.secondary).fixedSize().padding(.trailing, 6)
+            HStack(spacing: 0) {
+            step("−10", what, -10)
+            step("−1", what, -1)
+            Button { grbl.adjustLive(what, 0) } label: { Text("\(v) %").frame(width: 46, height: 24).contentShape(Rectangle()) }
+                .buttonStyle(.plain).font(.small.bold()).monospacedDigit().foregroundStyle(v == 100 ? Hero.text : Hero.warningText).help("Bấm để về 100 %")
+            step("+1", what, 1)
+            step("+10", what, 10)
+            }
+            .background(Hero.fill).clipShape(Capsule())
         }
+    }
+    /// Một ô trong dải nút liền.
+    private func step(_ t: String, _ what: GrblController.Live, _ d: Int) -> some View {
+        Button { grbl.adjustLive(what, d) } label: {
+            Text(t).frame(width: 34, height: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
     var body: some View {
         HStack(spacing: 14) {
@@ -510,7 +518,7 @@ struct LiveBar: View {
             group("Tốc độ", .speed, grbl.ovFeed)
             Spacer(minLength: 0)
         }
-        .controlSize(.small).font(.caption).padding(.horizontal, 8).padding(.vertical, 5)
+        .controlSize(.small).font(.small).padding(.horizontal, 12).padding(.vertical, 5)
         .help("Chỉnh ngay khi máy đang chạy, chỉ áp dụng cho job này. Công suất không vượt được mức tối đa của máy.")
     }
 }
@@ -524,7 +532,7 @@ struct MacroMenu: View {
     private func save(_ l: [Macro]) { if let d = try? JSONEncoder().encode(l) { raw = String(decoding: d, as: UTF8.self) } }
 
     var body: some View {
-        Menu("Lệnh nhanh") {
+        Menu {
             ForEach(list, id: \.self) { m in
                 Button(m.name) { m.cmd.split(separator: ";").forEach { grbl.send($0.trimmingCharacters(in: .whitespaces)) } }
                     .disabled(!grbl.canJog)
@@ -532,8 +540,8 @@ struct MacroMenu: View {
             if !list.isEmpty { Divider() }
             Button("Thêm lệnh…") { add() }
             if !list.isEmpty { Menu("Xoá") { ForEach(list, id: \.self) { m in Button(m.name) { save(list.filter { $0 != m }) } } } }
-        }
-        .fixedSize().help("Các lệnh bạn hay dùng, vd. đưa đầu laser tới chỗ thay vật liệu")
+        } label: { HeroFace(label: Text("Lệnh nhanh")) }
+        .heroMenu().fixedSize().help("Các lệnh bạn hay dùng, vd. đưa đầu laser tới chỗ thay vật liệu")
     }
 
     private func add() {
@@ -566,7 +574,7 @@ struct CutOptionsView: View {
             if layer.kind == .line && !layer.stitch && layer.lineMode == .line {
                 row("Bù vết cắt", \.kerf, 0...1, 0.01, help: "Bề rộng vết cháy. Viền ngoài nới ra, lỗ thu vào nửa số này để miếng cắt ra đúng kích thước. Đo bằng Thử vật liệu → Vết cắt")
                 HStack {
-                    Stepper("Cầu nối: \(layer.cut.tabs)", value: $layer.cut.tabs, in: 0...40).frame(width: 150, alignment: .leading)
+                    HeroStepper("Cầu nối: \(layer.cut.tabs)", value: $layer.cut.tabs, in: 0...40).frame(width: 150, alignment: .leading)
                     if layer.cut.tabs > 0 {
                         NumberField(value: $layer.cut.tabWidth, range: 0.1...10, step: 0.1, width: 40); Text("mm")
                     }
@@ -601,7 +609,7 @@ struct CutOptionsView: View {
                 }.help("Góc dưới-trái của lớp, tính từ góc dưới-trái bản vẽ")
             }
         }
-        .font(.caption)
+        .font(.small)
     }
 }
 
@@ -619,7 +627,7 @@ struct AnchorGrid: View {
                         ForEach([0.0, 0.5, 1.0], id: \.self) { x in
                             let on = b.map { abs($0.minX + x * $0.width) < 0.02 && abs($0.minY + y * $0.height) < 0.02 } ?? false
                             Button { project.anchor(x, y) } label: {
-                                Image(systemName: on ? "circle.inset.filled" : "circle").font(.caption).foregroundStyle(on ? Color.accentColor : .secondary)
+                                Image(systemName: on ? "circle.inset.filled" : "circle").font(.small).foregroundStyle(on ? Hero.accent : .secondary)
                             }.buttonStyle(.plain)
                         }
                     }
@@ -627,4 +635,158 @@ struct AnchorGrid: View {
             }.disabled(b == nil)
         }
     }
+}
+
+// MARK: - Đi tới toạ độ
+
+/// Điểm đang nhập, dùng chung cho ô nhập và bàn xem trước.
+@MainActor
+final class GoTo: ObservableObject {
+    @Published var x = ""
+    @Published var y = ""
+    @Published var fromOrigin = false
+    /// Đang chờ bấm chọn một chỗ trên bàn.
+    @Published var picking = false
+
+    /// nil khi ô nhập trống hoặc không phải số.
+    var spot: Spot? {
+        guard let a = Spot.parse(x), let b = Spot.parse(y) else { return nil }
+        return Spot(x: a, y: b, fromOrigin: fromOrigin)
+    }
+    func fill(_ s: Spot) { x = Spot.num(s.x); y = Spot.num(s.y); fromOrigin = s.fromOrigin }
+}
+
+/// Thẻ "Đi tới toạ độ".
+struct GoToCard: View {
+    @EnvironmentObject var grbl: GrblController
+    @EnvironmentObject var project: ProjectModel
+    @ObservedObject var go: GoTo
+    @AppStorage("spots") private var raw = "[]"
+
+    private var bed: CGSize { CGSize(width: project.bedW, height: project.bedH) }
+    private func fits(_ s: Spot) -> Bool { s.fits(grbl.wcoX, grbl.wcoY, bed: bed) }
+    private func bedSpot(_ x: Double, _ y: Double) { go.fill(Spot(x: x, y: y)) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HeroTabs("Tính từ", selection: Binding(get: { go.fromOrigin }, set: { o in
+                // đổi cách tính thì số đổi theo, điểm trên bàn giữ nguyên
+                if let s = go.spot { go.fill(s.converted(fromOrigin: o, grbl.wcoX, grbl.wcoY)) } else { go.fromOrigin = o }
+            }), options: [(false, "Từ góc bàn"), (true, "Từ gốc X0 Y0")])
+            .help("Từ góc bàn: số trên thước, không đổi khi đặt gốc lại. Từ gốc X0 Y0: tính từ gốc đang đặt, được dùng số âm")
+            HStack(spacing: 6) {
+                Text("X"); TextField("0", text: $go.x).monospacedDigit()
+                Text("Y"); TextField("0", text: $go.y).monospacedDigit()
+                Text("mm").font(.small).foregroundStyle(.secondary).fixedSize()
+                Button { go.picking.toggle() } label: { Image(systemName: "cursorarrow.click") }
+                    .buttonStyle(.hero(go.picking ? .primary : .neutral, icon: true)).controlSize(.small)
+                    .help("Chọn điểm trên bàn: bấm nút này rồi bấm vào hình bàn. Tự bắt dính vào góc, đỉnh nét, tâm lỗ")
+                    .accessibilityLabel("Chọn điểm trên bàn")
+            }
+            if go.picking {
+                Text("Bấm vào một chỗ trên bàn để lấy toạ độ.").font(.small).foregroundStyle(Hero.accentText)
+            } else if let s = go.spot, !fits(s) {
+                Label("Ngoài bàn \(Int(bed.width)) × \(Int(bed.height)) mm", systemImage: "exclamationmark.triangle.fill")
+                    .font(.small).foregroundStyle(Hero.warningText)
+            }
+            HStack(spacing: 6) {
+                if grbl.traveling && grbl.state == .jog {
+                    Button { grbl.cancelJog() } label: { Label("Dừng lại", systemImage: "stop.fill").frame(maxWidth: .infinity) }
+                        .buttonStyle(.hero(.danger)).help("Hãm êm và đứng lại, không mất vị trí")
+                } else {
+                    Button { if let s = go.spot, fits(s) { grbl.travel(to: s) } } label: { Label("Đi tới", systemImage: "arrow.up.right").frame(maxWidth: .infinity) }
+                        .buttonStyle(.hero(.primary)).disabled(!grbl.canJog || !(go.spot.map(fits) ?? false))
+                        .help("Đưa đầu laser tới đúng toạ độ này. Nhấc vật cản trên đường đi trước")
+                }
+                presets
+            }
+            ForEach(Spot.load(raw)) { row($0) }
+            Button { saveSpot() } label: { Label("Lưu điểm này…", systemImage: "plus") }
+                .controlSize(.small).disabled(!(go.spot.map(fits) ?? false))
+                .help("Đặt tên cho toạ độ đang nhập để lần sau bấm một cái là tới")
+        }
+    }
+
+    /// Chỉ điền số vào ô, không tự chạy.
+    private var presets: some View {
+        Menu {
+            Button("Chỗ đầu laser đang đứng") { go.fill(Spot(x: grbl.posX + grbl.wcoX, y: grbl.posY + grbl.wcoY).converted(fromOrigin: go.fromOrigin, grbl.wcoX, grbl.wcoY)) }
+                .disabled(!grbl.isConnected)
+            Button("Gốc X0 Y0") { go.fill(Spot(fromOrigin: true)) }
+            Menu("Bàn cắt") {
+                Button("Giữa bàn") { bedSpot(bed.width / 2, bed.height / 2) }
+                Button("Góc trước-trái") { bedSpot(0, 0) }
+                Button("Góc trước-phải") { bedSpot(bed.width, 0) }
+                Button("Góc sau-trái") { bedSpot(0, bed.height) }
+                Button("Góc sau-phải") { bedSpot(bed.width, bed.height) }
+            }
+            Menu("Thiết kế") {
+                if let b = project.job.bounds {
+                    ForEach([("Giữa hình", 0.5, 0.5), ("Góc dưới-trái", 0, 0), ("Góc dưới-phải", 1, 0), ("Góc trên-trái", 0, 1), ("Góc trên-phải", 1, 1)], id: \.0) { name, u, v in
+                        Button(name) { go.fill(Spot(x: b.minX + u * b.width, y: b.minY + v * b.height, fromOrigin: true)) }
+                    }
+                }
+            }.disabled(project.job.bounds == nil)
+        } label: {
+            HeroFace(label: HStack(spacing: 5) { Text("Chọn nhanh"); Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)) })
+        }
+        .heroMenu().fixedSize().help("Điền sẵn toạ độ: góc bàn, giữa bàn, góc thiết kế…")
+    }
+
+    private func row(_ s: Spot) -> some View {
+        HStack(spacing: 6) {
+            Button { go.fill(s) } label: {
+                HStack {
+                    Text(s.name).lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    Text((s.fromOrigin ? "gốc · " : "") + s.text).font(.small).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                }.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).help("Điền toạ độ vào ô" + (s.fromOrigin ? " (tính từ gốc X0 Y0)" : ""))
+            Button { go.fill(s); grbl.travel(to: s) } label: { Image(systemName: "arrow.up.right") }
+                .buttonStyle(.hero(icon: true)).controlSize(.small).disabled(!grbl.canJog || !fits(s))
+                .help(fits(s) ? "Đi tới \(s.name)" : "Điểm này đang nằm ngoài bàn").accessibilityLabel("Đi tới \(s.name)")
+        }
+        .contextMenu {
+            Button("Đổi tên…") { rename(s) }
+            Button("Ghi lại bằng toạ độ đang nhập") { if let n = go.spot { update(s.id) { $0.x = n.x; $0.y = n.y; $0.fromOrigin = n.fromOrigin } } }
+                .disabled(!(go.spot.map(fits) ?? false))
+            Button("Xoá", role: .destructive) { raw = Spot.save(Spot.load(raw).filter { $0.id != s.id }) }
+        }
+    }
+
+    private func update(_ id: UUID, _ f: (inout Spot) -> Void) {
+        var l = Spot.load(raw)
+        if let i = l.firstIndex(where: { $0.id == id }) { f(&l[i]); raw = Spot.save(l) }
+    }
+    private func askName(_ title: String, _ old: String) -> String? {
+        let a = NSAlert(); a.messageText = title
+        let f = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24)); f.stringValue = old; f.placeholderString = "vd. Góc ke, Chỗ thay vật liệu"
+        a.accessoryView = f; a.addButton(withTitle: "Lưu"); a.addButton(withTitle: "Huỷ"); a.window.initialFirstResponder = f
+        let n = a.runModal() == .alertFirstButtonReturn ? f.stringValue.trimmingCharacters(in: .whitespaces) : ""
+        return n.isEmpty ? nil : n
+    }
+    private func rename(_ s: Spot) { if let n = askName("Đổi tên điểm", s.name) { update(s.id) { $0.name = n } } }
+    private func saveSpot() {
+        guard var s = go.spot, let n = askName("Lưu điểm \(s.text)", "") else { return }
+        s.name = n; raw = Spot.save(Spot.load(raw) + [s])
+    }
+}
+
+/// Lớp trong suốt nhận một cú bấm, trả về vị trí tính từ góc trên-trái.
+struct ClickCatcher: NSViewRepresentable {
+    let hit: @MainActor (CGPoint) -> Void
+    final class Pad: NSView {
+        var hit: (@MainActor (CGPoint) -> Void)?
+        override var isFlipped: Bool { true }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
+        override func mouseDown(with event: NSEvent) { }
+        override func mouseUp(with event: NSEvent) {
+            let p = convert(event.locationInWindow, from: nil)
+            if bounds.contains(p) { hit?(p) }
+        }
+    }
+    func makeNSView(context: Context) -> Pad { let v = Pad(); v.hit = hit; return v }
+    func updateNSView(_ v: Pad, context: Context) { v.hit = hit }
 }

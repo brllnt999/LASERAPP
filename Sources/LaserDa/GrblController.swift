@@ -53,6 +53,7 @@ final class GrblController: ObservableObject {
     func jogStepDir(_ dx: Double, _ dy: Double, fine: Bool = false) {
         guard canJog else { return }
         let s = fine ? 0.1 : jogStep
+        traveling = false
         jog(dx: dx * s, dy: dy * s, feed: s < 1 ? 600 : jogFeed)
     }
 
@@ -268,6 +269,16 @@ final class GrblController: ObservableObject {
 
     func jog(dx: Double, dy: Double, feed: Double = 3000) {
         send(String(format: "$J=G91 G21 X%.3f Y%.3f F%.0f", dx, dy, feed))
+    }
+
+    /// Đang chạy tới một toạ độ (không phải bước mũi tên), để hiện nút Dừng lại.
+    private(set) var traveling = false
+
+    /// Đi tới toạ độ tuyệt đối. Nơi gọi phải kiểm tra điểm nằm trong bàn: S10 không có công tắc hành trình để tự dừng.
+    func travel(to s: Spot, feed: Double = 6000) {
+        guard canJog else { return }
+        traveling = true
+        send(s.command(feed: feed))
     }
 
     func cancelJog() { port.write(Data([0x85])) }

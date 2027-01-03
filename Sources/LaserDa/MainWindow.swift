@@ -17,6 +17,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         window = w
         w.isReleasedWhenClosed = false
+        w.titlebarAppearsTransparent = true                  // thanh tiêu đề liền màu với nền app
+        w.backgroundColor = NSColor(Hero.background)
         let x = w.standardWindowButton(.closeButton)
         x?.target = self
         x?.action = #selector(hideWindow)
